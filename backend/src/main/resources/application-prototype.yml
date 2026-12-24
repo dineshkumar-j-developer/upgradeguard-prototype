@@ -1,0 +1,24 @@
+spring:
+  application:
+    name: upgradeguard-prototype
+
+  datasource:
+    url: ${PROTOTYPE_DB_URL:jdbc:postgresql://localhost:5434/upgradeguard_prototype}
+    username: ${PROTOTYPE_DB_USERNAME:upgradeguard_prototype_user}
+    password: ${PROTOTYPE_DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: ${SERVER_PORT:8080}
+
+github:
+  token: ${GITHUB_TOKEN:}

@@ -1,0 +1,27 @@
+services:
+  prototype-db:
+    image: postgres:18
+    container_name: upgradeguard-prototype-db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${PROTOTYPE_POSTGRES_DB:-upgradeguard_prototype}
+      POSTGRES_USER: ${PROTOTYPE_POSTGRES_USER:-upgradeguard_prototype_user}
+      POSTGRES_PASSWORD: ${PROTOTYPE_POSTGRES_PASSWORD:?PROTOTYPE_POSTGRES_PASSWORD must be set}
+
+    ports:
+      - "127.0.0.1:5434:5432"
+
+    volumes:
+      - prototype_postgres_data:/var/lib/postgresql
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${PROTOTYPE_POSTGRES_USER:-upgradeguard_prototype_user} -d ${PROTOTYPE_POSTGRES_DB:-upgradeguard_prototype}
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  prototype_postgres_data:

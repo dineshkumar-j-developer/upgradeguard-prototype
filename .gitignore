@@ -1,0 +1,22 @@
+# Java / Maven
+backend/target/
+*.class
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+**/application-local.yml
+**/application-local.yaml
+
+# IDE
+.idea/
+.vscode/
+
+# Logs
+*.log
