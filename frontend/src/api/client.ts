@@ -266,7 +266,7 @@ export async function apiFetchPdf(
     response = await fetch(buildUrl(path), {
       method: 'GET',
       headers: {
-        Accept: 'application/pdf',
+        Accept: 'application/pdf, application/json',
       },
       signal,
     });
