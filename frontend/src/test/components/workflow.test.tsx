@@ -1,0 +1,278 @@
+import React from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { describe, expect, it, vi } from 'vitest';
+import { SessionProvider } from '../../context/SessionContext';
+import { ThemeProvider } from '../../context/ThemeContext';
+import { ConnectRepositoryPage } from '../../pages/ConnectRepositoryPage';
+import { DiscoveryPage } from '../../pages/DiscoveryPage';
+import { BuildContextsPage } from '../../pages/BuildContextsPage';
+import { UpgradeAnalysisPage } from '../../pages/UpgradeAnalysisPage';
+import { AnalysisOverviewPage } from '../../pages/AnalysisOverviewPage';
+import { ComparisonPage } from '../../pages/ComparisonPage';
+import { ValidationPage } from '../../pages/ValidationPage';
+import { ReportPage } from '../../pages/ReportPage';
+import { DependencyGraphView } from '../../components/graph/DependencyGraphView';
+import { ValidationStatusBadge } from '../../components/status/StatusBadge';
+import {
+  mockAnalysis,
+  mockComparisonResponse,
+  mockContexts,
+  mockDiscovery,
+  mockGraphs,
+  mockProfiles,
+  mockReport,
+  mockValidationResponse,
+  wrapEnvelope,
+} from '../fixtures';
+
+function renderWithProviders(ui: React.ReactElement, initialEntries = ['/']) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+    },
+  });
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+        <SessionProvider>
+          <MemoryRouter initialEntries={initialEntries}>{ui}</MemoryRouter>
+        </SessionProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function jsonResponse(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('UpgradeGuard pages & components', () => {
+  it('validates and submits the Connect Repository form', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse(wrapEnvelope(mockDiscovery, 201, 'Repository discovery completed.'), 201),
+    );
+
+    renderWithProviders(<ConnectRepositoryPage />);
+
+    await user.click(screen.getByRole('button', { name: /analyze repository/i }));
+    expect(await screen.findByText(/repository url is required/i)).toBeInTheDocument();
+
+    await user.type(
+      screen.getByLabelText(/github repository url/i),
+      'https://github.com/example/demo-maven',
+    );
+    await user.click(screen.getByRole('button', { name: /analyze repository/i }));
+
+    expect(await screen.findByText(/repository discovery completed/i)).toBeInTheDocument();
+    expect(screen.getByText(/proj-1234/)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/projects/analyze'),
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('renders Discovery page dependencies and profiles from backend', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/profiles')) return jsonResponse(wrapEnvelope(mockProfiles));
+      return jsonResponse(wrapEnvelope(mockDiscovery));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/projects/:projectId/discovery" element={<DiscoveryPage />} />
+      </Routes>,
+      ['/projects/proj-1234/discovery'],
+    );
+
+    expect(await screen.findByText('com.fasterxml.jackson.core:jackson-databind')).toBeInTheDocument();
+    expect(screen.getByText('Demo Maven App')).toBeInTheDocument();
+    expect(screen.getByText('abc123def4567890')).toBeInTheDocument();
+  });
+
+  it('requires explicit environments on Build Contexts page before generating', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/contexts/generate') && init?.method === 'POST') {
+        return jsonResponse(wrapEnvelope(mockContexts));
+      }
+      if (url.includes('/profiles')) return jsonResponse(wrapEnvelope(mockProfiles));
+      return jsonResponse(
+        { success: false, status: 409, message: 'No contexts generated yet.', data: null, diagnostics: [], errors: {}, timestamp: '2026-12-25T07:00:00Z' },
+        409,
+      );
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/projects/:projectId/contexts" element={<BuildContextsPage />} />
+      </Routes>,
+      ['/projects/proj-1234/contexts'],
+    );
+
+    // Attempt generate with empty matrix
+    await user.click(await screen.findByRole('button', { name: /generate contexts/i }));
+    expect(await screen.findByText(/never invents a default environment matrix/i)).toBeInTheDocument();
+
+    // Add explicit environment
+    await user.click(screen.getByRole('button', { name: /add environment/i }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/environment id/i), 'linux-21');
+    await user.type(within(dialog).getByLabelText(/jdk version/i), '21.0.8');
+    await user.click(within(dialog).getByRole('button', { name: /^add environment$/i }));
+
+    await user.click(screen.getByRole('button', { name: /generate contexts/i }));
+    expect(await screen.findByText(/generated build contexts/i)).toBeInTheDocument();
+    expect(screen.getAllByText('linux-21').length).toBeGreaterThan(0);
+  });
+
+  it('renders DependencyGraphView table view with actual backend nodes', async () => {
+    const user = userEvent.setup();
+    const graph = mockGraphs.graphs[0].moduleGraphs[0];
+    renderWithProviders(<DependencyGraphView graph={graph} title="Root Module" />);
+
+    await user.click(screen.getByRole('button', { name: /table/i }));
+    expect(await screen.findByText('com.fasterxml.jackson.core:jackson-databind')).toBeInTheDocument();
+    expect(screen.getByText('2.18.2')).toBeInTheDocument();
+  });
+
+  it('submits Upgrade Proposal form and navigates to Analysis Overview', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/analysis/upgrade') && init?.method === 'POST') {
+        return jsonResponse(wrapEnvelope(mockAnalysis, 201), 201);
+      }
+      if (url.includes('/report')) return jsonResponse(wrapEnvelope(mockReport));
+      if (url.includes('/analysis/analysis-5678')) return jsonResponse(wrapEnvelope(mockAnalysis));
+      if (url.includes('/contexts')) return jsonResponse(wrapEnvelope(mockContexts));
+      return jsonResponse(wrapEnvelope(mockDiscovery));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/projects/:projectId/upgrade" element={<UpgradeAnalysisPage />} />
+        <Route path="/analysis/:analysisId" element={<AnalysisOverviewPage />} />
+      </Routes>,
+      ['/projects/proj-1234/upgrade'],
+    );
+
+    await user.type(await screen.findByLabelText(/groupid/i), 'com.fasterxml.jackson.core');
+    await user.type(screen.getByLabelText(/artifactid/i), 'jackson-databind');
+    await user.type(screen.getByLabelText(/proposedversion/i), '2.18.3');
+    await user.click(screen.getByRole('button', { name: /run upgrade analysis/i }));
+
+    expect(await screen.findByText(/overall status: attention_required/i)).toBeInTheDocument();
+  });
+
+  it('displays Analysis Overview with INCOMPLETE_RESOLUTION warning when resolution fails', async () => {
+    const incompleteReport = { ...mockReport, overallStatus: 'INCOMPLETE_RESOLUTION' };
+    const failedAnalysis = { ...mockAnalysis, hasAnyResolutionFailures: true };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('/report')) return jsonResponse(wrapEnvelope(incompleteReport));
+      return jsonResponse(wrapEnvelope(failedAnalysis));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/analysis/:analysisId" element={<AnalysisOverviewPage />} />
+      </Routes>,
+      ['/analysis/analysis-5678'],
+    );
+
+    expect(await screen.findByText(/incomplete resolution detected/i)).toBeInTheDocument();
+    expect(screen.getByText('INCOMPLETE RESOLUTION')).toBeInTheDocument();
+  });
+
+  it('renders Dependency Comparison table with filtering and expandable details', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('/report')) return jsonResponse(wrapEnvelope(mockReport));
+      return jsonResponse(wrapEnvelope(mockComparisonResponse));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/analysis/:analysisId/comparison" element={<ComparisonPage />} />
+      </Routes>,
+      ['/analysis/analysis-5678/comparison'],
+    );
+
+    expect(await screen.findByRole('cell', { name: 'com.fasterxml.jackson.core:jackson-databind' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '2.18.2 → 2.18.3' })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText(/filter by change category/i), 'conflict');
+    expect(screen.getByText('com.fasterxml.jackson.core:jackson-core:jar')).toBeInTheDocument();
+  });
+
+  it('distinguishes ACTUAL, SIMULATED, and NOT_PERFORMED validation statuses strictly', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <div>
+        <ValidationStatusBadge status="ACTUAL" />
+        <ValidationStatusBadge status="SIMULATED" />
+        <ValidationStatusBadge status="NOT_PERFORMED" />
+      </div>,
+    );
+    expect(screen.getByText(/ACTUAL \(Docker\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/SIMULATED \(Static\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/NOT PERFORMED/i)).toBeInTheDocument();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input).includes('/validation') && init?.method === 'POST') {
+        return jsonResponse(wrapEnvelope(mockValidationResponse));
+      }
+      return jsonResponse(wrapEnvelope(mockReport));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/analysis/:analysisId/validation" element={<ValidationPage />} />
+      </Routes>,
+      ['/analysis/analysis-5678/validation'],
+    );
+
+    await user.click(await screen.findByRole('button', { name: /run validation/i }));
+    expect(await screen.findByText(/validation was not performed/i)).toBeInTheDocument();
+  });
+
+  it('loads Final Report and triggers backend PDF download', async () => {
+    const user = userEvent.setup();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('/report/pdf')) {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': 'attachment; filename="UpgradeGuard_Analysis_analysis-5678.pdf"',
+          },
+        });
+      }
+      return jsonResponse(wrapEnvelope(mockReport));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/analysis/:analysisId/report" element={<ReportPage />} />
+      </Routes>,
+      ['/analysis/analysis-5678/report'],
+    );
+
+    const downloadBtn = await screen.findByRole('button', { name: /download pdf report/i });
+    await waitFor(() => expect(downloadBtn).toBeEnabled());
+    await user.click(downloadBtn);
+
+    expect(await screen.findByText(/UpgradeGuard_Analysis_analysis-5678\.pdf/i)).toBeInTheDocument();
+    expect(clickSpy).toHaveBeenCalled();
+  });
+});
