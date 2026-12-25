@@ -62,7 +62,7 @@ public class GitHubService {
         }
 
         String owner = parts[0];
-        String repository = parts[1];
+        String repository = normalizeRepositoryName(parts[1]);
 
         return gitHubClient.getRepository(owner, repository);
     }
@@ -153,6 +153,7 @@ public class GitHubService {
             throw new IllegalArgumentException("Invalid GitHub repository URL");
         }
 
+        parts[1] = normalizeRepositoryName(parts[1]);
         return parts;
     }
 
@@ -340,6 +341,21 @@ public class GitHubService {
                         now.plus(CACHE_TTL)
                 )
         );
+    }
+    private String normalizeRepositoryName(String repository) {
+        if (repository == null || repository.isBlank()) {
+            throw new IllegalArgumentException("Invalid GitHub repository name.");
+        }
+
+        if (repository.toLowerCase().endsWith(".git")) {
+            repository = repository.substring(0, repository.length() - 4);
+        }
+
+        if (repository.isBlank()) {
+            throw new IllegalArgumentException("Invalid GitHub repository name.");
+        }
+
+        return repository;
     }
     public RepositorySnapshot getRepositorySnapshot(
             String repositoryUrl
