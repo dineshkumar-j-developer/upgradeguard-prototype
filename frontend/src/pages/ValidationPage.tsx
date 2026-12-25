@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
+import { useForm, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Play, ShieldCheck, ChevronDown, ChevronRight } from 'lucide-react';
 import { AppShell } from '../components/layout/AppShell';
@@ -8,7 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Button } from '../components/ui/Button';
 import { Input, Select } from '../components/ui/Field';
 import { Alert } from '../components/ui/Alert';
-import { EmptyState, ErrorState } from '../components/ui/Feedback';
+import { EmptyState, ErrorState, ProcessingNotice } from '../components/ui/Feedback';
+import { ExpandableSection } from '../components/ui/ExpandableSection';
 import { BuildOutcomeBadge, ValidationStatusBadge } from '../components/status/StatusBadge';
 import { useAnalysisReport, useRunValidation } from '../api/queries';
 import { useSession } from '../context/SessionContext';
@@ -31,9 +32,22 @@ export function ValidationPage() {
   const runMutation = useRunValidation(analysisId ?? '');
   const [latestSummary, setLatestSummary] = useState<ValidationSummaryDto | null>(null);
   const [expandedCtx, setExpandedCtx] = useState<string | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    if (!runMutation.isPending) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [runMutation.isPending]);
 
   const form = useForm<ValidationFormValues>({
-    resolver: zodResolver(validationSchema),
+    resolver: zodResolver(validationSchema) as Resolver<ValidationFormValues>,
     defaultValues: {
       goal: 'test',
       timeoutSeconds: 120,
@@ -78,27 +92,30 @@ export function ValidationPage() {
   return (
     <AppShell
       title="Validation"
-      description="Validate representative build contexts using allow-listed Maven lifecycle goals only."
+      description="Validate representative build contexts with Maven."
       breadcrumbs={[
         { label: 'Dashboard', to: '/' },
         { label: 'Analysis', to: `/analysis/${encodeURIComponent(analysisId)}` },
         { label: 'Validation' },
       ]}
     >
-      <div className="space-y-6">
-        <Alert variant="info" title="Validation Status Semantics">
-          Results strictly distinguish <strong>ACTUAL</strong> (Maven executed inside an isolated
-          Docker container), <strong>SIMULATED</strong> (static estimate when Docker is unavailable
-          and simulation is opted in), and <strong>NOT_PERFORMED</strong> (validation did not run).
-          Simulated or unperformed validations are never displayed as real passed builds.
-        </Alert>
+      <div className="space-y-5">
+        <ExpandableSection
+          title="How validation statuses work"
+          summary="ACTUAL vs SIMULATED vs NOT PERFORMED"
+        >
+          <ul className="list-inside list-disc space-y-1 text-xs text-slate-600 dark:text-slate-300">
+            <li><strong>ACTUAL (Docker)</strong>: Maven ran inside an isolated Docker container.</li>
+            <li><strong>SIMULATED (Static)</strong>: Static estimate when Docker is unavailable and simulation is enabled.</li>
+            <li><strong>NOT PERFORMED</strong>: Validation did not run. Never treated as a passed build.</li>
+          </ul>
+        </ExpandableSection>
 
         <Card>
           <CardHeader>
             <CardTitle>Run Representative-Context Validation</CardTitle>
             <CardDescription>
-              Calls{' '}
-              <code className="font-mono text-xs">POST /api/analysis/{analysisId}/validation</code>.
+              Select an allow-listed Maven lifecycle goal and timeout.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -158,6 +175,21 @@ export function ValidationPage() {
             </form>
           </CardContent>
         </Card>
+
+        {runMutation.isPending && (
+          <ProcessingNotice
+            title="Validation in progress…"
+            detail={`Running Maven goal "${form.watch('goal')}" across representative build context(s).`}
+            meta={
+              <span className="font-mono tabular-nums text-indigo-800 dark:text-indigo-200">
+                Goal: {form.watch('goal')} • Elapsed: {elapsedSeconds}s
+                {reportQuery.data?.reduction?.representativeContextCount
+                  ? ` • Representatives: ${reportQuery.data.reduction.representativeContextCount}`
+                  : ''}
+              </span>
+            }
+          />
+        )}
 
         {runMutation.isError && (
           <ErrorState title="Validation request failed" error={runMutation.error} />

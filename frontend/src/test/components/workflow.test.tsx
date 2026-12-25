@@ -16,6 +16,10 @@ import { ValidationPage } from '../../pages/ValidationPage';
 import { ReportPage } from '../../pages/ReportPage';
 import { DependencyGraphView } from '../../components/graph/DependencyGraphView';
 import { ValidationStatusBadge } from '../../components/status/StatusBadge';
+import { InfoTip } from '../../components/ui/Tooltip';
+import { ExpandableSection } from '../../components/ui/ExpandableSection';
+import { ErrorState } from '../../components/ui/Feedback';
+import { ApiError } from '../../api/client';
 import {
   mockAnalysis,
   mockComparisonResponse,
@@ -274,5 +278,51 @@ describe('UpgradeGuard pages & components', () => {
 
     expect(await screen.findByText(/UpgradeGuard_Analysis_analysis-5678\.pdf/i)).toBeInTheDocument();
     expect(clickSpy).toHaveBeenCalled();
+  });
+
+  it('shows friendly error summary with expandable technical details', async () => {
+    const user = userEvent.setup();
+    const err = new ApiError({
+      message: 'Non-resolvable parent POM for com.example:demo:1.0.0',
+      status: 502,
+    });
+
+    renderWithProviders(<ErrorState title="Analysis failed" error={err} />);
+
+    expect(
+      screen.getByText(/Could not resolve the Maven parent POM/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Non-resolvable parent POM for com\.example:demo:1\.0\.0/i),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /technical details/i }));
+    expect(
+      screen.getByText(/Non-resolvable parent POM for com\.example:demo:1\.0\.0/i),
+    ).toBeInTheDocument();
+  });
+
+  it('renders InfoTip and ExpandableSection with keyboard and click accessibility', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <div>
+        <InfoTip label="Impact Signature" content="Identifies dependency changes in a context." />
+        <ExpandableSection title="Limitations" summary="Representative scope">
+          <p>Only representative contexts are tested.</p>
+        </ExpandableSection>
+      </div>,
+    );
+
+    const tipBtn = screen.getByRole('button', { name: /about impact signature/i });
+    await user.click(tipBtn);
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/Identifies dependency changes/i);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    const expandBtn = screen.getByRole('button', { name: /limitations/i });
+    expect(screen.queryByText(/Only representative contexts are tested/i)).not.toBeInTheDocument();
+    await user.click(expandBtn);
+    expect(screen.getByText(/Only representative contexts are tested/i)).toBeInTheDocument();
   });
 });

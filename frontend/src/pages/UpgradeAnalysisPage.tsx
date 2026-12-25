@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Field';
 import { Alert } from '../components/ui/Alert';
-import { EmptyState, ErrorState } from '../components/ui/Feedback';
+import { EmptyState, ErrorState, ProcessingNotice } from '../components/ui/Feedback';
 import { ApiError } from '../api/client';
 import { useProjectContexts, useProjectDiscovery, useRunUpgradeAnalysis } from '../api/queries';
 import { useSession } from '../context/SessionContext';
@@ -107,17 +107,17 @@ export function UpgradeAnalysisPage() {
   return (
     <AppShell
       title="Upgrade Analysis"
-      description="Propose a dependency version upgrade to simulate isolated POM edits, resolve before/after graphs, compute impact signatures, and reduce redundant contexts."
+      description="Analyze the impact of a proposed dependency upgrade."
       breadcrumbs={[
         { label: 'Dashboard', to: '/' },
         { label: 'Discovery', to: `/projects/${encodeURIComponent(projectId)}/discovery` },
         { label: 'Upgrade Analysis' },
       ]}
     >
-      <div className="mx-auto max-w-4xl space-y-6">
+      <div className="mx-auto max-w-4xl space-y-5">
         {isContextsMissing && (
-          <Alert variant="warning" title="Build Contexts Not Generated">
-            You must generate build contexts before running upgrade analysis.{' '}
+          <Alert variant="warning" title="Build Contexts Required">
+            Generate build contexts before running upgrade analysis.{' '}
             <Link
               to={`/projects/${encodeURIComponent(projectId)}/contexts`}
               className="font-semibold underline"
@@ -131,11 +131,7 @@ export function UpgradeAnalysisPage() {
           <CardHeader>
             <CardTitle>Upgrade Proposal</CardTitle>
             <CardDescription>
-              Calls{' '}
-              <code className="font-mono text-xs">
-                POST /api/projects/{projectId}/analysis/upgrade
-              </code>
-              .
+              Specify the dependency coordinate and target version to evaluate.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -245,6 +241,13 @@ export function UpgradeAnalysisPage() {
             </form>
           </CardContent>
         </Card>
+
+        {runMutation.isPending && (
+          <ProcessingNotice
+            title="Running upgrade analysis…"
+            detail="Simulating POM edits, resolving before/after dependency graphs, computing impact signatures, and grouping equivalent contexts."
+          />
+        )}
 
         {runMutation.isError && (
           <ErrorState title="Upgrade analysis failed" error={runMutation.error} />

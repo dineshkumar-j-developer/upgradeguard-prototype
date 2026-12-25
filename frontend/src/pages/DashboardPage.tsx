@@ -31,7 +31,7 @@ export function DashboardPage() {
     {
       num: 1,
       title: 'Connect Repository',
-      desc: 'Submit a GitHub Maven repository URL for POM discovery.',
+      desc: 'Analyze a public GitHub Maven repository.',
       to: '/connect',
       icon: GitBranch,
       done: Boolean(activeProjectId),
@@ -40,7 +40,7 @@ export function DashboardPage() {
     {
       num: 2,
       title: 'Project Discovery',
-      desc: 'Inspect POM modules, dependencies, BOMs, and Maven profiles.',
+      desc: 'Inspect modules, dependencies, BOMs, and profiles.',
       to: activeProjectId ? `${projectBase}/discovery` : '/discovery',
       icon: SearchCode,
       done: Boolean(activeProjectId),
@@ -49,7 +49,7 @@ export function DashboardPage() {
     {
       num: 3,
       title: 'Build Contexts',
-      desc: 'Configure an explicit environment matrix and generate contexts.',
+      desc: 'Define target JDK, OS, and profile environments.',
       to: activeProjectId ? `${projectBase}/contexts` : '/contexts',
       icon: Layers,
       done: false,
@@ -58,7 +58,7 @@ export function DashboardPage() {
     {
       num: 4,
       title: 'Dependency Graphs',
-      desc: 'Resolve transitive dependency graphs via Maven Resolver.',
+      desc: 'Resolve effective dependency graphs per context.',
       to: activeProjectId ? `${projectBase}/graphs` : '/graphs',
       icon: Network,
       done: false,
@@ -67,7 +67,7 @@ export function DashboardPage() {
     {
       num: 5,
       title: 'Upgrade Analysis',
-      desc: 'Propose a dependency upgrade and compute before/after impact.',
+      desc: 'Analyze the impact of a proposed dependency upgrade.',
       to: activeProjectId ? `${projectBase}/upgrade` : '/upgrade',
       icon: ArrowUpCircle,
       done: Boolean(activeAnalysisId),
@@ -75,8 +75,8 @@ export function DashboardPage() {
     },
     {
       num: 6,
-      title: 'Comparison & Signatures',
-      desc: 'Inspect diffs, conflicts, SHA-256 signatures, and context groups.',
+      title: 'Dependency Comparison',
+      desc: 'Review added, removed, upgraded, and conflicting items.',
       to: activeAnalysisId ? `${analysisBase}/comparison` : '/comparison',
       icon: GitCompare,
       done: false,
@@ -85,7 +85,7 @@ export function DashboardPage() {
     {
       num: 7,
       title: 'Impact Signatures',
-      desc: 'Review equivalence groups and deterministic representatives.',
+      desc: 'Inspect equivalence groups and context reduction.',
       to: activeAnalysisId ? `${analysisBase}/signatures` : '/signatures',
       icon: Fingerprint,
       done: false,
@@ -94,7 +94,7 @@ export function DashboardPage() {
     {
       num: 8,
       title: 'Validation',
-      desc: 'Validate representatives via Docker (ACTUAL / SIMULATED / NOT_PERFORMED).',
+      desc: 'Run Maven validation on representative contexts.',
       to: activeAnalysisId ? `${analysisBase}/validation` : '/validation',
       icon: ShieldCheck,
       done: false,
@@ -103,7 +103,7 @@ export function DashboardPage() {
     {
       num: 9,
       title: 'Reports & PDF',
-      desc: 'View consolidated report and download the backend-generated PDF.',
+      desc: 'View the summary report and export a PDF.',
       to: activeAnalysisId ? `${analysisBase}/report` : '/report',
       icon: FileBarChart2,
       done: false,
@@ -114,7 +114,7 @@ export function DashboardPage() {
   return (
     <AppShell
       title="Dashboard"
-      description="Analyze Maven dependency upgrade impact across explicit build contexts, impact signatures, and representative validations."
+      description="Analyze Maven dependency upgrade risk across build contexts and representative validations."
       breadcrumbs={[{ label: 'Dashboard' }]}
       actions={
         <Link to="/connect">

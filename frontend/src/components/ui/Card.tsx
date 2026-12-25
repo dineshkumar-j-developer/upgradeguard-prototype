@@ -17,7 +17,7 @@ export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDiv
   return (
     <div
       className={cn(
-        'flex flex-col gap-1 border-b border-slate-100 px-5 py-4 dark:border-slate-800',
+        'flex flex-col gap-1 border-b border-slate-100 px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-800',
         className,
       )}
       {...props}

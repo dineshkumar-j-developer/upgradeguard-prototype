@@ -55,11 +55,11 @@ export function BuildOutcomeBadge({ outcome }: { outcome: ValidationBuildOutcome
 export function overallStatusDescription(status: string | null | undefined): string {
   switch (status) {
     case 'READY_FOR_REVIEW':
-      return 'No resolution failures, conflicts, or validation failures were reported. Review the report before applying the upgrade.';
+      return 'No resolution failures, conflicts, or validation failures were found. Review the report before applying.';
     case 'ATTENTION_REQUIRED':
-      return 'Potential conflicts were detected or actual Docker validation has not been executed. Manual review is required.';
+      return 'Potential conflicts were found or actual Docker validation has not run. Manual review is required.';
     case 'VALIDATION_FAILED':
-      return 'One or more representative-context validations failed or timed out. Do not treat this upgrade as verified.';
+      return 'One or more representative validations failed or timed out. Do not treat this upgrade as verified.';
     case 'INCOMPLETE_RESOLUTION':
       return 'One or more dependency graphs failed or resolved only partially. Results are incomplete.';
     default:

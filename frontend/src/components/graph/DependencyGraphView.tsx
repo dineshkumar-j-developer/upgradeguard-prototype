@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Background,
   Controls,
@@ -8,12 +8,14 @@ import {
   ReactFlow,
   type NodeProps,
 } from '@xyflow/react';
-import { Table, Network, AlertTriangle } from 'lucide-react';
-import type { ModuleDependencyGraph } from '../../types/api';
+import { Table, Network, AlertTriangle, X } from 'lucide-react';
+import type { DependencyNodeInfo, ModuleDependencyGraph } from '../../types/api';
 import { buildFlowGraph, type GraphNodeData, type NodeChangeStatus } from './graphLayout';
 import { cn } from '../../utils/cn';
 import { Badge } from '../ui/Badge';
 import { EmptyState } from '../ui/Feedback';
+import { Pagination } from '../ui/Pagination';
+import { InfoTip } from '../ui/Tooltip';
 import { ResolutionStatusBadge } from '../status/StatusBadge';
 
 const statusStyles: Record<NodeChangeStatus, string> = {
@@ -83,6 +85,18 @@ export function DependencyGraphView({
 }: DependencyGraphViewProps) {
   const [view, setView] = useState<'graph' | 'table'>(defaultView);
   const [tableFilter, setTableFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const PAGE_SIZE = 25;
+
+  useEffect(() => {
+    setPage(1);
+  }, [tableFilter, graph.sourceFile]);
+
+  const selectedNode: DependencyNodeInfo | undefined = useMemo(
+    () => (selectedNodeId ? graph.nodes.find((n) => n.nodeId === selectedNodeId) : undefined),
+    [graph.nodes, selectedNodeId],
+  );
 
   const layout = useMemo(
     () => buildFlowGraph(graph, { addedKeys, removedKeys, modifiedKeys, conflictKeys }),
@@ -100,6 +114,11 @@ export function DependencyGraphView({
         n.scope.toLowerCase().includes(q),
     );
   }, [graph.nodes, tableFilter]);
+
+  const paginatedNodes = useMemo(
+    () => filteredNodes.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    [filteredNodes, page],
+  );
 
   if (graph.nodes.length === 0) {
     return (
@@ -125,7 +144,13 @@ export function DependencyGraphView({
           <Badge variant="neutral">{graph.nodes.length} nodes</Badge>
           <Badge variant="neutral">{graph.edges.length} edges</Badge>
           {graph.conflicts.length > 0 && (
-            <Badge variant="warning">{graph.conflicts.length} conflicts</Badge>
+            <Badge variant="warning" className="gap-1">
+              <span>{graph.conflicts.length} conflicts</span>
+              <InfoTip
+                label="Dependency Conflict"
+                content="Maven mediated between multiple requested versions of the same artifact."
+              />
+            </Badge>
           )}
           {graph.unresolvedArtifacts.length > 0 && (
             <Badge variant="danger">{graph.unresolvedArtifacts.length} unresolved</Badge>
@@ -191,12 +216,55 @@ export function DependencyGraphView({
               nodesDraggable={false}
               nodesConnectable={false}
               elementsSelectable
+              onNodeClick={(_event, node) => setSelectedNodeId(node.id)}
             >
               <Background gap={20} size={1} />
               <Controls showInteractive={false} />
               <MiniMap pannable zoomable />
             </ReactFlow>
           </div>
+
+          {selectedNode && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/30">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {selectedNode.groupId}:{selectedNode.artifactId}:{selectedNode.version ?? 'unversioned'}
+                  </p>
+                  <p className="mt-0.5 text-slate-600 dark:text-slate-400">
+                    Scope: <span className="font-mono">{selectedNode.scope}</span> • Type:{' '}
+                    <span className="font-mono">{selectedNode.type}</span> • Depth: {selectedNode.minDepth} •{' '}
+                    {selectedNode.direct ? 'Direct' : 'Transitive'}
+                    {selectedNode.managedVersion ? ' • Managed' : ''}
+                    {!selectedNode.resolved ? ' • Unresolved' : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedNodeId(null)}
+                  aria-label="Close node details"
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              {selectedNode.resolutionError && (
+                <p className="mt-2 font-mono text-rose-700 dark:text-rose-300">
+                  Error: {selectedNode.resolutionError}
+                </p>
+              )}
+              {selectedNode.paths.length > 0 && (
+                <div className="mt-2 space-y-1">
+                  <p className="font-semibold text-slate-700 dark:text-slate-300">Dependency Paths</p>
+                  <ul className="space-y-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                    {selectedNode.paths.slice(0, 5).map((p, i) => (
+                      <li key={i} className="break-all">{p.join(' → ')}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400">
             <LegendSwatch className="border-indigo-500 bg-indigo-50" label="Root module" />
@@ -233,7 +301,7 @@ export function DependencyGraphView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white dark:divide-slate-800 dark:bg-slate-950/60">
-                {filteredNodes.map((node) => (
+                {paginatedNodes.map((node) => (
                   <tr key={node.nodeId} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
                     <td className="px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100">
                       {node.groupId}:{node.artifactId}
@@ -263,6 +331,12 @@ export function DependencyGraphView({
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            totalItems={filteredNodes.length}
+            onPageChange={setPage}
+          />
         </div>
       )}
     </div>

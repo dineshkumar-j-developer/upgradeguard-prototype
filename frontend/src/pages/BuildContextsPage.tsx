@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { ArrowRight, Layers, Pencil, Plus, Trash2, Play } from 'lucide-react';
+import { ArrowRight, ChevronDown, ChevronRight, Layers, Pencil, Plus, Trash2, Play } from 'lucide-react';
 import { AppShell } from '../components/layout/AppShell';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
@@ -10,7 +10,9 @@ import { Badge } from '../components/ui/Badge';
 import { Alert } from '../components/ui/Alert';
 import { Dialog } from '../components/ui/Dialog';
 import { Input, Textarea } from '../components/ui/Field';
-import { EmptyState, ErrorState } from '../components/ui/Feedback';
+import { EmptyState, ErrorState, PageSkeleton, ProcessingNotice } from '../components/ui/Feedback';
+import { InfoTip } from '../components/ui/Tooltip';
+import { ExpandableSection } from '../components/ui/ExpandableSection';
 import { ApiError } from '../api/client';
 import { useGenerateContexts, useProjectContexts, useProjectProfiles } from '../api/queries';
 import { useSession } from '../context/SessionContext';
@@ -54,6 +56,7 @@ export function BuildContextsPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [matrixError, setMatrixError] = useState<string | null>(null);
+  const [expandedContextId, setExpandedContextId] = useState<string | null>(null);
 
   const contextsQuery = useProjectContexts(projectId);
   const profilesQuery = useProjectProfiles(projectId);
@@ -188,7 +191,7 @@ export function BuildContextsPage() {
   return (
     <AppShell
       title="Build Contexts"
-      description="Explicitly supply every target environment (JDK, OS, properties, profile overrides). No default environment matrix is ever generated silently."
+      description="Define the target environments for your project."
       breadcrumbs={[
         { label: 'Dashboard', to: '/' },
         { label: 'Discovery', to: `/projects/${encodeURIComponent(projectId)}/discovery` },
@@ -204,12 +207,17 @@ export function BuildContextsPage() {
         )
       }
     >
-      <div className="space-y-6">
-        <Alert variant="info" title="Explicit Environment Matrix Required">
-          Add the exact build environments your project supports. The backend validates that at least
-          one explicit environment is supplied (HTTP 400 if empty) and evaluates Maven profile
-          activation rules per environment.
-        </Alert>
+      <div className="space-y-5">
+        <ExpandableSection
+          title="How build contexts work"
+          summary="Explicit environments & profile activation"
+        >
+          <ul className="list-inside list-disc space-y-1 text-xs text-slate-600 dark:text-slate-300">
+            <li>Each build context combines a JDK version, OS metadata, properties, and profile overrides.</li>
+            <li>Active profiles are evaluated per environment using Maven activation rules; inactive profiles are suppressed.</li>
+            <li>System properties represent JVM/environment values (<code className="font-mono">-D</code>); user properties represent Maven CLI <code className="font-mono">-Dkey=value</code> inputs.</li>
+          </ul>
+        </ExpandableSection>
 
         {discoveredProfiles.length > 0 && (
           <Card>
@@ -348,6 +356,15 @@ export function BuildContextsPage() {
           </CardContent>
         </Card>
 
+        {generateMutation.isPending && (
+          <ProcessingNotice
+            title="Generating build contexts…"
+            detail="Evaluating Maven profile activation rules and deduplicating identical contexts."
+          />
+        )}
+
+        {contextsQuery.isLoading && <PageSkeleton />}
+
         {contextsQuery.isError && !isContextsNotGenerated && (
           <ErrorState
             title="Could not load generated build contexts"
@@ -380,43 +397,99 @@ export function BuildContextsPage() {
                 <table className="min-w-full divide-y divide-slate-200 text-sm dark:divide-slate-800">
                   <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-900 dark:text-slate-400">
                     <tr>
-                      <th className="px-3 py-2.5">Context ID</th>
+                      <th className="w-8 px-3 py-2.5" />
+                      <th className="px-3 py-2.5">
+                        <span className="inline-flex items-center gap-1">
+                          Context ID
+                          <InfoTip label="Build Context" content="Click any row to inspect JDK, OS, properties, and profile details." />
+                        </span>
+                      </th>
                       <th className="px-3 py-2.5">JDK</th>
-                      <th className="px-3 py-2.5">OS / Family / Arch</th>
+                      <th className="px-3 py-2.5">OS</th>
                       <th className="px-3 py-2.5">Active Profiles</th>
-                      <th className="px-3 py-2.5">Deactivated Profiles</th>
-                      <th className="px-3 py-2.5">Origin</th>
+                      <th className="px-3 py-2.5">Inactive Profiles</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {contextsData.contexts.map((ctx) => (
-                      <tr key={ctx.contextId}>
-                        <td className="px-3 py-2.5 font-mono text-xs font-semibold">{ctx.contextId}</td>
-                        <td className="px-3 py-2.5 font-mono text-xs">{ctx.jdkVersion ?? '—'}</td>
-                        <td className="px-3 py-2.5 text-xs">
-                          {[ctx.osName, ctx.osFamily, ctx.osArch, ctx.osVersion].filter(Boolean).join(' / ') || '—'}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex flex-wrap gap-1">
-                            {ctx.activeProfiles.length > 0
-                              ? ctx.activeProfiles.map((p) => (
-                                  <Badge key={p} variant="success">{p}</Badge>
-                                ))
-                              : <span className="text-xs text-slate-400">None</span>}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <div className="flex flex-wrap gap-1">
-                            {ctx.deactivatedProfiles.length > 0
-                              ? ctx.deactivatedProfiles.map((p) => (
-                                  <Badge key={p} variant="neutral">{p}</Badge>
-                                ))
-                              : <span className="text-xs text-slate-400">None</span>}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px]">{ctx.origin ?? '—'}</td>
-                      </tr>
-                    ))}
+                    {contextsData.contexts.map((ctx) => {
+                      const isExpanded = expandedContextId === ctx.contextId;
+                      return (
+                        <React.Fragment key={ctx.contextId}>
+                          <tr
+                            className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                            onClick={() => setExpandedContextId(isExpanded ? null : ctx.contextId)}
+                          >
+                            <td className="px-3 py-2.5">
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                aria-label={`Inspect ${ctx.contextId}`}
+                                className="rounded p-0.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                              </button>
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-xs font-semibold">{ctx.contextId}</td>
+                            <td className="px-3 py-2.5 font-mono text-xs">{ctx.jdkVersion ?? '—'}</td>
+                            <td className="px-3 py-2.5 text-xs">
+                              {[ctx.osName, ctx.osFamily, ctx.osArch, ctx.osVersion].filter(Boolean).join(' / ') || '—'}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex flex-wrap gap-1">
+                                {ctx.activeProfiles.length > 0
+                                  ? ctx.activeProfiles.map((p) => (
+                                      <Badge key={p} variant="success">{p}</Badge>
+                                    ))
+                                  : <span className="text-xs text-slate-400">None</span>}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex flex-wrap gap-1">
+                                {ctx.deactivatedProfiles.length > 0
+                                  ? ctx.deactivatedProfiles.map((p) => (
+                                      <Badge key={p} variant="neutral">{p}</Badge>
+                                    ))
+                                  : <span className="text-xs text-slate-400">None</span>}
+                              </div>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-slate-50/70 dark:bg-slate-900/50">
+                              <td colSpan={6} className="px-4 py-3 text-xs">
+                                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                  <div>
+                                    <dt className="text-slate-500 dark:text-slate-400">JDK Version</dt>
+                                    <dd className="mt-0.5 font-mono">{ctx.jdkVersion ?? '—'}</dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-slate-500 dark:text-slate-400">OS / Arch</dt>
+                                    <dd className="mt-0.5 font-mono">
+                                      {[ctx.osName, ctx.osFamily, ctx.osArch, ctx.osVersion].filter(Boolean).join(' / ') || '—'}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-slate-500 dark:text-slate-400">System Properties</dt>
+                                    <dd className="mt-0.5 font-mono">
+                                      {Object.keys(ctx.systemProperties).length > 0
+                                        ? Object.entries(ctx.systemProperties).map(([k, v]) => `${k}=${v}`).join(', ')
+                                        : 'None'}
+                                    </dd>
+                                  </div>
+                                  <div>
+                                    <dt className="text-slate-500 dark:text-slate-400">User Properties</dt>
+                                    <dd className="mt-0.5 font-mono">
+                                      {Object.keys(ctx.userProperties).length > 0
+                                        ? Object.entries(ctx.userProperties).map(([k, v]) => `${k}=${v}`).join(', ')
+                                        : 'None'}
+                                    </dd>
+                                  </div>
+                                </dl>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -429,7 +502,7 @@ export function BuildContextsPage() {
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         title={editingIndex !== null ? 'Edit Environment' : 'Add Supported Environment'}
-        description="Provide explicit environment attributes matching the backend SupportedEnvironmentDto."
+        description="Define the environment in which the project will be analyzed."
       >
         <form onSubmit={form.handleSubmit(handleSaveEnv)} noValidate className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

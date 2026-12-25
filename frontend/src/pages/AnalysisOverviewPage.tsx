@@ -14,6 +14,7 @@ import { Badge } from '../components/ui/Badge';
 import { Alert } from '../components/ui/Alert';
 import { EmptyState, ErrorState, PageSkeleton } from '../components/ui/Feedback';
 import { DiagnosticsList } from '../components/ui/DiagnosticsList';
+import { InfoTip } from '../components/ui/Tooltip';
 import {
   OverallStatusBadge,
   overallStatusDescription,
@@ -136,10 +137,19 @@ export function AnalysisOverviewPage() {
               value={report ? <OverallStatusBadge status={report.overallStatus} /> : <Badge variant="neutral">Loading…</Badge>}
             />
             <MetricCard label="Build Contexts" value={String(analysis.contextCount)} />
-            <MetricCard label="Distinct Signatures" value={String(analysis.distinctSignatureCount)} />
-            <MetricCard label="Contexts Reduced" value={`${analysis.reductionCount} (${formatPercent(analysis.reductionPercentage)})`} />
+            <MetricCard
+              label="Distinct Signatures"
+              value={String(analysis.distinctSignatureCount)}
+              tip="Unique dependency impact patterns observed across your build contexts."
+            />
+            <MetricCard
+              label="Contexts Reduced"
+              value={`${analysis.reductionCount} (${formatPercent(analysis.reductionPercentage)})`}
+              tip="Redundant contexts grouped under a single representative for validation."
+            />
             <MetricCard
               label="Potential Conflicts"
+              tip="Dependencies where Maven mediated between multiple requested versions."
               value={
                 analysis.hasAnyPotentialConflicts ? (
                   <Badge variant="warning">Detected</Badge>
@@ -356,11 +366,14 @@ export function AnalysisOverviewPage() {
   );
 }
 
-function MetricCard({ label, value }: { label: string; value: React.ReactNode }) {
+function MetricCard({ label, value, tip }: { label: string; value: React.ReactNode; tip?: string }) {
   return (
     <Card>
       <CardContent className="py-4">
-        <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</p>
+        <p className="flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+          <span>{label}</span>
+          {tip && <InfoTip label={label} content={tip} />}
+        </p>
         <div className="mt-1.5 text-lg font-bold text-slate-900 dark:text-slate-100">{value}</div>
       </CardContent>
     </Card>

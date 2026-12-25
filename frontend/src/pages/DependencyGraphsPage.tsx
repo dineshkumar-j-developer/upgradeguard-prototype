@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Alert } from '../components/ui/Alert';
-import { EmptyState, ErrorState } from '../components/ui/Feedback';
+import { EmptyState, ErrorState, PageSkeleton, ProcessingNotice } from '../components/ui/Feedback';
 import { DiagnosticsList } from '../components/ui/DiagnosticsList';
 import { ResolutionStatusBadge } from '../components/status/StatusBadge';
 import { DependencyGraphView } from '../components/graph/DependencyGraphView';
@@ -93,7 +93,7 @@ export function DependencyGraphsPage() {
   return (
     <AppShell
       title="Dependency Graphs"
-      description="Generate and inspect context-specific transitive dependency graphs returned by Apache Maven Resolver."
+      description="Resolve and inspect the effective dependency graph for each build context."
       breadcrumbs={[
         { label: 'Dashboard', to: '/' },
         { label: 'Build Contexts', to: `/projects/${encodeURIComponent(projectId)}/contexts` },
@@ -135,8 +135,7 @@ export function DependencyGraphsPage() {
           <CardHeader>
             <CardTitle>Resolve Dependency Graphs</CardTitle>
             <CardDescription>
-              Calls <code className="font-mono text-xs">POST /api/projects/{projectId}/graphs</code>.
-              Leave context selection empty to resolve all generated contexts.
+              Select build contexts or leave empty to resolve all contexts.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -208,6 +207,15 @@ export function DependencyGraphsPage() {
             </div>
           </CardContent>
         </Card>
+
+        {resolveMutation.isPending && (
+          <ProcessingNotice
+            title="Resolving dependency graphs…"
+            detail="Building effective Maven models and resolving transitive dependencies per context."
+          />
+        )}
+
+        {graphsQuery.isLoading && <PageSkeleton />}
 
         {resolveMutation.isError && (
           <ErrorState title="Dependency graph resolution failed" error={resolveMutation.error} />

@@ -6,8 +6,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { Alert } from '../components/ui/Alert';
-import { EmptyState, ErrorState, PageSkeleton } from '../components/ui/Feedback';
+import { EmptyState, ErrorState, PageSkeleton, ProcessingNotice } from '../components/ui/Feedback';
 import { DiagnosticsList } from '../components/ui/DiagnosticsList';
+import { InfoTip } from '../components/ui/Tooltip';
 import {
   BuildOutcomeBadge,
   OverallStatusBadge,
@@ -114,6 +115,15 @@ export function ReportPage() {
         />
       )}
 
+      {downloadingPdf && (
+        <div className="mb-5">
+          <ProcessingNotice
+            title="Generating PDF report…"
+            detail="Building the consolidated A4 PDF report on the backend."
+          />
+        </div>
+      )}
+
       {pdfError !== null && (
         <div className="mb-6">
           <ErrorState title="PDF report download failed" error={pdfError} onRetry={handleDownloadPdf} />
@@ -174,7 +184,13 @@ export function ReportPage() {
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-slate-500">Context Reduction</dt>
+                  <dt className="flex items-center gap-1 text-xs text-slate-500">
+                    <span>Context Reduction</span>
+                    <InfoTip
+                      label="Context Reduction"
+                      content="Equivalent build contexts are grouped so only one representative per group requires validation."
+                    />
+                  </dt>
                   <dd className="mt-0.5 text-sm font-semibold tabular-nums">
                     {report.reduction.originalContextCount} → {report.reduction.representativeContextCount} ({formatPercent(report.reduction.reductionPercentage)})
                   </dd>

@@ -8,7 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Input, Textarea } from '../components/ui/Field';
 import { Button } from '../components/ui/Button';
 import { Alert } from '../components/ui/Alert';
-import { ErrorState } from '../components/ui/Feedback';
+import { ErrorState, ProcessingNotice } from '../components/ui/Feedback';
 import { DiagnosticsList } from '../components/ui/DiagnosticsList';
 import { PrototypeBanner } from '../components/status/PrototypeBanner';
 import { useAnalyzeProject } from '../api/queries';
@@ -49,19 +49,17 @@ export function ConnectRepositoryPage() {
   return (
     <AppShell
       title="Connect Repository"
-      description="Submit a public GitHub Maven repository URL for dependency discovery and Maven profile extraction."
+      description="Analyze a public GitHub Maven repository to discover dependencies and profiles."
       breadcrumbs={[{ label: 'Dashboard', to: '/' }, { label: 'Connect Repository' }]}
     >
-      <div className="mx-auto max-w-3xl space-y-6">
+      <div className="mx-auto max-w-3xl space-y-5">
         <PrototypeBanner />
 
         <Card>
           <CardHeader>
-            <CardTitle>Analyze GitHub Maven Repository</CardTitle>
+            <CardTitle>Repository Details</CardTitle>
             <CardDescription>
-              Calls <code className="font-mono text-xs">POST /api/projects/analyze</code> to inspect
-              POM files, parent declarations, direct and managed dependencies, imported BOMs, and
-              Maven profiles.
+              Enter a public GitHub repository URL containing one or more Maven <code className="font-mono text-xs">pom.xml</code> files.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -71,7 +69,7 @@ export function ConnectRepositoryPage() {
                 type="url"
                 required
                 placeholder="https://github.com/owner/repository"
-                hint="HTTPS GitHub repository URL containing one or more Maven pom.xml files."
+                hint="Example: https://github.com/spring-projects/spring-petclinic"
                 error={errors.repositoryUrl?.message}
                 {...register('repositoryUrl')}
               />
@@ -85,8 +83,8 @@ export function ConnectRepositoryPage() {
 
               <Textarea
                 label="Description (optional)"
-                rows={3}
-                placeholder="Short description of this analysis session"
+                rows={2}
+                placeholder="Short note about this analysis session"
                 error={errors.description?.message}
                 {...register('description')}
               />
@@ -103,6 +101,13 @@ export function ConnectRepositoryPage() {
             </form>
           </CardContent>
         </Card>
+
+        {analyzeMutation.isPending && (
+          <ProcessingNotice
+            title="Analyzing repository…"
+            detail="Fetching repository metadata, POM files, dependencies, and Maven profiles."
+          />
+        )}
 
         {analyzeMutation.isError && (
           <ErrorState

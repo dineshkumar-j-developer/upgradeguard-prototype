@@ -7,6 +7,8 @@ import { Button } from '../components/ui/Button';
 import { Badge, type BadgeVariant } from '../components/ui/Badge';
 import { Alert } from '../components/ui/Alert';
 import { EmptyState, ErrorState, PageSkeleton } from '../components/ui/Feedback';
+import { Pagination } from '../components/ui/Pagination';
+import { InfoTip } from '../components/ui/Tooltip';
 import { ResolutionStatusBadge } from '../components/status/StatusBadge';
 import { DependencyGraphView } from '../components/graph/DependencyGraphView';
 import { useAnalysisReport, useComparison } from '../api/queries';
@@ -242,6 +244,12 @@ export function ComparisonPage() {
   const [search, setSearch] = useState('');
   const [sortAsc, setSortAsc] = useState(true);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 30;
+
+  useEffect(() => {
+    setPage(1);
+  }, [selectedContextId, category, search, sortAsc]);
 
   const comparisons = comparisonQuery.data?.comparisons ?? [];
   useEffect(() => {
@@ -275,6 +283,11 @@ export function ComparisonPage() {
         : b.coordinate.localeCompare(a.coordinate),
     );
   }, [allRows, category, search, sortAsc]);
+
+  const paginatedRows = useMemo(
+    () => filteredRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    [filteredRows, page],
+  );
 
   if (!analysisId) {
     return (
@@ -370,7 +383,11 @@ export function ComparisonPage() {
             <CountCard label="Removed" count={activeComparison.removedDependencies.length} />
             <CountCard label="Upgraded" count={activeComparison.upgradedDependencies.length} />
             <CountCard label="Downgraded" count={activeComparison.downgradedDependencies.length} />
-            <CountCard label="Potential Conflicts" count={activeComparison.potentialConflicts.length} />
+            <CountCard
+              label="Potential Conflicts"
+              count={activeComparison.potentialConflicts.length}
+              tip="Multiple versions requested for the same artifact; distinct from normal version upgrades."
+            />
             <CountCard label="Unchanged" count={activeComparison.unchangedDependencyCoordinates.length} />
           </div>
 
@@ -434,7 +451,7 @@ export function ComparisonPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredRows.map((row) => {
+                    {paginatedRows.map((row) => {
                       const hasDetails = Object.keys(row.details).length > 0;
                       const expanded = expandedRowId === row.id;
                       return (
@@ -485,6 +502,12 @@ export function ComparisonPage() {
                   </tbody>
                 </table>
               </div>
+              <Pagination
+                page={page}
+                pageSize={PAGE_SIZE}
+                totalItems={filteredRows.length}
+                onPageChange={setPage}
+              />
             </CardContent>
           </Card>
 
@@ -549,11 +572,14 @@ export function ComparisonPage() {
   );
 }
 
-function CountCard({ label, count }: { label: string; count: number }) {
+function CountCard({ label, count, tip }: { label: string; count: number; tip?: string }) {
   return (
     <Card>
       <CardContent className="py-3.5">
-        <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
+        <p className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+          <span>{label}</span>
+          {tip && <InfoTip label={label} content={tip} />}
+        </p>
         <p className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">{count}</p>
       </CardContent>
     </Card>

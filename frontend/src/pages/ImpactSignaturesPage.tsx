@@ -5,8 +5,9 @@ import { AppShell } from '../components/layout/AppShell';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
-import { Alert } from '../components/ui/Alert';
 import { EmptyState, ErrorState, PageSkeleton } from '../components/ui/Feedback';
+import { InfoTip } from '../components/ui/Tooltip';
+import { ExpandableSection } from '../components/ui/ExpandableSection';
 import { ResolutionStatusBadge } from '../components/status/StatusBadge';
 import { useGroups, useSignatures } from '../api/queries';
 import { useSession } from '../context/SessionContext';
@@ -54,7 +55,7 @@ export function ImpactSignaturesPage() {
   return (
     <AppShell
       title="Impact Signatures & Context Groups"
-      description="Canonical SHA-256 dependency impact signatures and coverage-preserving representative selection."
+      description="Equivalent build contexts grouped by dependency impact."
       breadcrumbs={[
         { label: 'Dashboard', to: '/' },
         { label: 'Analysis', to: `/analysis/${encodeURIComponent(analysisId)}` },
@@ -81,31 +82,45 @@ export function ImpactSignaturesPage() {
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
             <Metric label="Original Contexts" value={String(reduction.originalContextCount)} />
-            <Metric label="Distinct Signatures" value={String(reduction.distinctSignatureCount)} />
+            <Metric
+              label="Distinct Signatures"
+              value={String(reduction.distinctSignatureCount)}
+              tip="Identifies the dependency changes observed in a build context."
+            />
             <Metric label="Context Groups" value={String(reduction.groupCount)} />
-            <Metric label="Representatives" value={String(reduction.representativeContextCount)} />
+            <Metric
+              label="Representatives"
+              value={String(reduction.representativeContextCount)}
+              tip="One representative context selected per group for Maven validation."
+            />
             <Metric
               label="Reduction"
               value={`${reduction.reductionCount} (${formatPercent(reduction.reductionPercentage)})`}
+              tip="Reduces validation cost by skipping redundant contexts with identical impact signatures."
             />
           </div>
 
           {reduction.limitations.length > 0 && (
-            <Alert variant="info" title="Equivalence Scope & Limitations">
-              <ul className="list-inside list-disc space-y-1 text-xs">
+            <ExpandableSection
+              title="Equivalence scope & limitations"
+              summary="Only representative contexts are tested"
+            >
+              <p className="mb-2 text-xs text-slate-600 dark:text-slate-300">
+                Only representative contexts are tested. Other contexts in the same group are not individually verified.
+              </p>
+              <ul className="list-inside list-disc space-y-1 text-xs text-slate-600 dark:text-slate-400">
                 {reduction.limitations.map((lim, idx) => (
                   <li key={idx}>{lim}</li>
                 ))}
               </ul>
-            </Alert>
+            </ExpandableSection>
           )}
 
           <Card>
             <CardHeader>
               <CardTitle>Context Equivalence Groups</CardTitle>
               <CardDescription>
-                Contexts sharing an identical canonical impact signature are grouped; one
-                deterministic representative is selected per group for validation.
+                Contexts with identical impact signatures share one representative for validation.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -240,11 +255,14 @@ export function ImpactSignaturesPage() {
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value, tip }: { label: string; value: string; tip?: string }) {
   return (
     <Card>
       <CardContent className="py-4">
-        <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
+        <p className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+          <span>{label}</span>
+          {tip && <InfoTip label={label} content={tip} />}
+        </p>
         <p className="mt-1 text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">{value}</p>
       </CardContent>
     </Card>

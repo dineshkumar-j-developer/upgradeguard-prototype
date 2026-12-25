@@ -94,6 +94,15 @@ export function Sidebar({
   const navItems = useNavItems();
   const { activeProjectId, activeAnalysisId } = useSession();
 
+  React.useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [mobileOpen, onCloseMobile]);
+
   const content = (
     <div className="flex h-full flex-col bg-slate-950 text-slate-200">
       <div className="flex h-16 items-center justify-between border-b border-slate-800 px-5">
