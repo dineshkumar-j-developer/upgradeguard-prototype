@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionProvider } from '../../context/SessionContext';
 import { ThemeProvider } from '../../context/ThemeContext';
+import { ValidationRunProvider } from '../../context/ValidationRunContext';
+import { DashboardPage } from '../../pages/DashboardPage';
 import { ConnectRepositoryPage } from '../../pages/ConnectRepositoryPage';
 import { DiscoveryPage } from '../../pages/DiscoveryPage';
 import { BuildContextsPage } from '../../pages/BuildContextsPage';
@@ -43,7 +45,9 @@ function renderWithProviders(ui: React.ReactElement, initialEntries = ['/']) {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <SessionProvider>
-          <MemoryRouter initialEntries={initialEntries}>{ui}</MemoryRouter>
+          <ValidationRunProvider>
+            <MemoryRouter initialEntries={initialEntries}>{ui}</MemoryRouter>
+          </ValidationRunProvider>
         </SessionProvider>
       </ThemeProvider>
     </QueryClientProvider>,
@@ -60,9 +64,12 @@ function jsonResponse(payload: unknown, status = 200) {
 describe('UpgradeGuard pages & components', () => {
   it('validates and submits the Connect Repository form', async () => {
     const user = userEvent.setup();
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      jsonResponse(wrapEnvelope(mockDiscovery, 201, 'Repository discovery completed.'), 201),
-    );
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('/validation/runs/active')) {
+        return jsonResponse(wrapEnvelope([]));
+      }
+      return jsonResponse(wrapEnvelope(mockDiscovery, 201, 'Repository discovery completed.'), 201);
+    });
 
     renderWithProviders(<ConnectRepositoryPage />);
 
@@ -232,7 +239,35 @@ describe('UpgradeGuard pages & components', () => {
     expect(screen.getByText(/NOT PERFORMED/i)).toBeInTheDocument();
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (String(input).includes('/validation') && init?.method === 'POST') {
+      const url = String(input);
+      if (url.includes('/validation/runs/active')) {
+        return jsonResponse(wrapEnvelope([]));
+      }
+      if (url.includes('/validation/runs/latest')) {
+        return jsonResponse(wrapEnvelope(null));
+      }
+      if (url.includes('/validation/runs') && init?.method === 'POST') {
+        return jsonResponse(
+          wrapEnvelope({
+            runId: 'run-123',
+            analysisId: 'analysis-5678',
+            projectId: 'proj-1234',
+            status: 'ERROR',
+            goal: 'test',
+            timeoutSeconds: 600,
+            unlimitedTimeout: false,
+            startedAt: new Date().toISOString(),
+            finishedAt: new Date().toISOString(),
+            totalRepresentatives: mockValidationResponse.summary.totalRepresentatives,
+            completedRepresentatives: mockValidationResponse.summary.results.length,
+            cancelledRepresentatives: 0,
+            cancellationRequested: false,
+            summary: mockValidationResponse.summary,
+            message: 'Docker daemon unavailable.',
+          }),
+        );
+      }
+      if (url.includes('/validation') && init?.method === 'POST') {
         return jsonResponse(wrapEnvelope(mockValidationResponse));
       }
       return jsonResponse(wrapEnvelope(mockReport));
@@ -247,6 +282,175 @@ describe('UpgradeGuard pages & components', () => {
 
     await user.click(await screen.findByRole('button', { name: /run validation/i }));
     expect(await screen.findByText(/validation was not performed/i)).toBeInTheDocument();
+  });
+
+  it('supports unlimited timeout toggle and Stop Validation confirmation flow', async () => {
+    const user = userEvent.setup();
+    let cancelled = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/cancel') && init?.method === 'POST') {
+        cancelled = true;
+        return jsonResponse(
+          wrapEnvelope({
+            runId: 'run-active-1',
+            analysisId: 'analysis-5678',
+            projectId: 'proj-1234',
+            status: 'CANCELLATION_REQUESTED',
+            goal: 'test',
+            timeoutSeconds: null,
+            unlimitedTimeout: true,
+            startedAt: new Date().toISOString(),
+            finishedAt: null,
+            totalRepresentatives: 2,
+            completedRepresentatives: 0,
+            cancelledRepresentatives: 0,
+            cancellationRequested: true,
+            summary: {
+              totalRepresentatives: 0,
+              actualCount: 0,
+              simulatedCount: 0,
+              notPerformedCount: 0,
+              passedCount: 0,
+              failedCount: 0,
+              timedOutCount: 0,
+              cancelledCount: 0,
+              errorCount: 0,
+              results: [],
+            },
+            message: 'Cancellation requested.',
+          }),
+        );
+      }
+      if (url.includes('/validation/runs/latest')) {
+        return jsonResponse(
+          wrapEnvelope({
+            runId: 'run-active-1',
+            analysisId: 'analysis-5678',
+            projectId: 'proj-1234',
+            status: cancelled ? 'CANCELLATION_REQUESTED' : 'RUNNING',
+            goal: 'test',
+            timeoutSeconds: null,
+            unlimitedTimeout: true,
+            startedAt: new Date().toISOString(),
+            finishedAt: null,
+            totalRepresentatives: 2,
+            completedRepresentatives: 0,
+            cancelledRepresentatives: 0,
+            cancellationRequested: cancelled,
+            summary: {
+              totalRepresentatives: 0,
+              actualCount: 0,
+              simulatedCount: 0,
+              notPerformedCount: 0,
+              passedCount: 0,
+              failedCount: 0,
+              timedOutCount: 0,
+              cancelledCount: 0,
+              errorCount: 0,
+              results: [],
+            },
+            message: cancelled ? 'Cancellation requested.' : 'Validation in progress.',
+          }),
+        );
+      }
+      return jsonResponse(wrapEnvelope(mockReport));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/analysis/:analysisId/validation" element={<ValidationPage />} />
+      </Routes>,
+      ['/analysis/analysis-5678/validation'],
+    );
+
+    const stopButtons = await screen.findAllByRole('button', { name: /stop validation/i });
+    await user.click(stopButtons[0]);
+    const confirmButtons = await screen.findAllByRole('button', { name: /confirm stop/i });
+    await user.click(confirmButtons[0]);
+
+    const requestedButtons = await screen.findAllByRole('button', { name: /cancellation requested/i });
+    expect(requestedButtons[0]).toBeDisabled();
+    expect(cancelled).toBe(true);
+  });
+
+  it('keeps validation running across page navigation and allows stopping from Dashboard', async () => {
+    const user = userEvent.setup();
+    let cancelled = false;
+    const makeRun = () => ({
+      runId: 'run-nav-1',
+      analysisId: 'analysis-5678',
+      projectId: 'proj-1234',
+      repositoryUrl: 'https://github.com/example/demo',
+      status: cancelled ? 'CANCELLATION_REQUESTED' : 'RUNNING',
+      goal: 'test',
+      currentContextId: 'ctx-jdk21-linux',
+      timeoutSeconds: 600,
+      unlimitedTimeout: false,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      totalRepresentatives: 2,
+      completedRepresentatives: 1,
+      cancelledRepresentatives: 0,
+      cancellationRequested: cancelled,
+      summary: {
+        totalRepresentatives: 1,
+        actualCount: 1,
+        simulatedCount: 0,
+        notPerformedCount: 0,
+        passedCount: 1,
+        failedCount: 0,
+        timedOutCount: 0,
+        cancelledCount: 0,
+        errorCount: 0,
+        results: [],
+      },
+      message: cancelled ? 'Cancellation requested.' : 'Validation in progress.',
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/cancel') && init?.method === 'POST') {
+        cancelled = true;
+        return jsonResponse(wrapEnvelope(makeRun()));
+      }
+      if (url.includes('/validation/runs/active')) {
+        return jsonResponse(wrapEnvelope([makeRun()]));
+      }
+      if (url.includes('/validation/runs/latest') || url.includes('/validation/runs/run-nav-1')) {
+        return jsonResponse(wrapEnvelope(makeRun()));
+      }
+      return jsonResponse(wrapEnvelope(mockReport));
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/" element={<DashboardPage />} />
+        <Route path="/analysis/:analysisId/validation" element={<ValidationPage />} />
+      </Routes>,
+      ['/analysis/analysis-5678/validation'],
+    );
+
+    const banner = await screen.findByRole('region', { name: /active upgrade validations/i });
+    expect(within(banner).getByText(/1\/2/i)).toBeInTheDocument();
+
+    // Navigate to Dashboard while validation is running
+    await user.click(screen.getAllByRole('link', { name: /^dashboard$/i })[0]);
+    expect(await screen.findByRole('heading', { name: /dashboard/i })).toBeInTheDocument();
+
+    // Persistent banner remains visible and validation was NOT cancelled
+    const dashboardBanner = await screen.findByRole('region', { name: /active upgrade validations/i });
+    expect(within(dashboardBanner).getByText(/1\/2/i)).toBeInTheDocument();
+    expect(cancelled).toBe(false);
+
+    // Stop validation directly from the Dashboard banner
+    await user.click(within(dashboardBanner).getByRole('button', { name: /stop validation/i }));
+    await user.click(within(dashboardBanner).getByRole('button', { name: /confirm stop/i }));
+
+    expect(
+      await within(dashboardBanner).findByRole('button', { name: /cancellation requested/i }),
+    ).toBeDisabled();
+    expect(cancelled).toBe(true);
   });
 
   it('loads Final Report and triggers backend PDF download', async () => {

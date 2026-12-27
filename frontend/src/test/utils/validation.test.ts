@@ -56,11 +56,12 @@ describe('validation schemas and helpers', () => {
     ).toBe(false);
   });
 
-  it('enforces validation goal allow-list and 5-600s timeout bounds', () => {
+  it('enforces validation goal allow-list, positive integer timeout, and unlimited option', () => {
     expect(
       validationSchema.safeParse({
         goal: 'test',
-        timeoutSeconds: 120,
+        unlimitedTimeout: false,
+        timeoutSeconds: 600,
         simulateWhenUnavailable: false,
         networkIsolated: true,
       }).success,
@@ -68,7 +69,26 @@ describe('validation schemas and helpers', () => {
     expect(
       validationSchema.safeParse({
         goal: 'test',
-        timeoutSeconds: 4,
+        unlimitedTimeout: false,
+        timeoutSeconds: 1800,
+        simulateWhenUnavailable: false,
+        networkIsolated: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      validationSchema.safeParse({
+        goal: 'test',
+        unlimitedTimeout: true,
+        timeoutSeconds: undefined,
+        simulateWhenUnavailable: false,
+        networkIsolated: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      validationSchema.safeParse({
+        goal: 'test',
+        unlimitedTimeout: false,
+        timeoutSeconds: 0,
         simulateWhenUnavailable: false,
         networkIsolated: true,
       }).success,
@@ -76,7 +96,17 @@ describe('validation schemas and helpers', () => {
     expect(
       validationSchema.safeParse({
         goal: 'test',
-        timeoutSeconds: 601,
+        unlimitedTimeout: false,
+        timeoutSeconds: -10,
+        simulateWhenUnavailable: false,
+        networkIsolated: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      validationSchema.safeParse({
+        goal: 'test',
+        unlimitedTimeout: false,
+        timeoutSeconds: undefined,
         simulateWhenUnavailable: false,
         networkIsolated: true,
       }).success,
@@ -84,6 +114,7 @@ describe('validation schemas and helpers', () => {
     expect(
       validationSchema.safeParse({
         goal: 'deploy',
+        unlimitedTimeout: false,
         timeoutSeconds: 60,
         simulateWhenUnavailable: false,
         networkIsolated: true,

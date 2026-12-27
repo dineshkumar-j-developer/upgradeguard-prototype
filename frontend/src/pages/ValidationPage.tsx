@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useForm, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Play, ShieldCheck, ChevronDown, ChevronRight } from 'lucide-react';
+import { Play, ShieldCheck, ChevronDown, ChevronRight, Square } from 'lucide-react';
 import { AppShell } from '../components/layout/AppShell';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
@@ -10,12 +10,19 @@ import { Input, Select } from '../components/ui/Field';
 import { Alert } from '../components/ui/Alert';
 import { EmptyState, ErrorState, ProcessingNotice } from '../components/ui/Feedback';
 import { ExpandableSection } from '../components/ui/ExpandableSection';
-import { BuildOutcomeBadge, ValidationStatusBadge } from '../components/status/StatusBadge';
-import { useAnalysisReport, useRunValidation } from '../api/queries';
+import {
+  BuildOutcomeBadge,
+  ValidationRunStatusBadge,
+  ValidationStatusBadge,
+} from '../components/status/StatusBadge';
+import {
+  isActiveValidationStatus,
+  useAnalysisReport,
+} from '../api/queries';
+import { useValidationRuns } from '../context/ValidationRunContext';
 import { useSession } from '../context/SessionContext';
 import { validationSchema, type ValidationFormValues } from '../utils/validation';
 import { formatDuration } from '../utils/format';
-import type { ValidationSummaryDto } from '../types/api';
 
 export function ValidationPage() {
   const { analysisId: routeAnalysisId } = useParams<{ analysisId: string }>();
@@ -29,32 +36,63 @@ export function ValidationPage() {
   }, [routeAnalysisId, activeAnalysisId, setActiveAnalysisId]);
 
   const reportQuery = useAnalysisReport(analysisId);
-  const runMutation = useRunValidation(analysisId ?? '');
-  const [latestSummary, setLatestSummary] = useState<ValidationSummaryDto | null>(null);
+  const {
+    startingByAnalysis,
+    cancellingByRunId,
+    startRun,
+    cancelRun,
+    getLatestRunForAnalysis,
+    syncLatestRunForAnalysis,
+  } = useValidationRuns();
+
   const [expandedCtx, setExpandedCtx] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [confirmingStop, setConfirmingStop] = useState(false);
+  const [startError, setStartError] = useState<unknown>(null);
+  const [cancelError, setCancelError] = useState<unknown>(null);
 
   useEffect(() => {
-    if (!runMutation.isPending) {
+    if (!analysisId) return;
+    syncLatestRunForAnalysis(analysisId).catch(() => {});
+  }, [analysisId, syncLatestRunForAnalysis]);
+
+  const activeRun = getLatestRunForAnalysis(analysisId);
+  const isStarting = analysisId ? Boolean(startingByAnalysis[analysisId]) : false;
+  const isCancelling = activeRun ? Boolean(cancellingByRunId[activeRun.runId]) : false;
+  const isRunActive = isActiveValidationStatus(activeRun?.status);
+  const isCancellationRequested =
+    activeRun?.status === 'CANCELLATION_REQUESTED' ||
+    Boolean(activeRun?.cancellationRequested) ||
+    isCancelling;
+
+  useEffect(() => {
+    if (!isRunActive || !activeRun?.startedAt) {
       setElapsedSeconds(0);
       return;
     }
-    const started = Date.now();
-    const timer = window.setInterval(() => {
-      setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
-    }, 1000);
+    const startedMs = new Date(activeRun.startedAt).getTime();
+    const updateElapsed = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedMs) / 1000)));
+    };
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 1000);
     return () => window.clearInterval(timer);
-  }, [runMutation.isPending]);
+  }, [isRunActive, activeRun?.startedAt]);
 
   const form = useForm<ValidationFormValues>({
     resolver: zodResolver(validationSchema) as Resolver<ValidationFormValues>,
     defaultValues: {
       goal: 'test',
-      timeoutSeconds: 120,
+      unlimitedTimeout: false,
+      timeoutSeconds: 600,
       simulateWhenUnavailable: false,
       networkIsolated: true,
     },
   });
+
+  const watchedUnlimited = form.watch('unlimitedTimeout');
+  const watchedTimeout = form.watch('timeoutSeconds');
+  const watchedGoal = form.watch('goal');
 
   if (!analysisId) {
     return (
@@ -78,16 +116,47 @@ export function ValidationPage() {
   }
 
   const onSubmit = async (values: ValidationFormValues) => {
-    const response = await runMutation.mutateAsync({
-      goal: values.goal,
-      timeoutSeconds: values.timeoutSeconds,
-      simulateWhenUnavailable: values.simulateWhenUnavailable,
-      networkIsolated: values.networkIsolated,
-    });
-    setLatestSummary(response.summary);
+    setConfirmingStop(false);
+    setStartError(null);
+    setCancelError(null);
+    try {
+      await startRun(analysisId, {
+        goal: values.goal,
+        unlimitedTimeout: values.unlimitedTimeout,
+        timeoutSeconds: values.unlimitedTimeout ? null : values.timeoutSeconds,
+        simulateWhenUnavailable: values.simulateWhenUnavailable,
+        networkIsolated: values.networkIsolated,
+      });
+    } catch (err) {
+      setStartError(err);
+    }
   };
 
-  const summary = latestSummary ?? reportQuery.data?.validationSummary;
+  const handleConfirmStop = async () => {
+    if (!activeRun || isCancellationRequested || isCancelling) {
+      return;
+    }
+    setConfirmingStop(false);
+    setCancelError(null);
+    try {
+      await cancelRun(activeRun.analysisId, activeRun.runId);
+    } catch (err) {
+      setCancelError(err);
+    }
+  };
+
+  const selectedTimeoutLabel = watchedUnlimited
+    ? 'Unlimited (no artificial timeout)'
+    : watchedTimeout && Number(watchedTimeout) >= 1
+    ? `${watchedTimeout} seconds`
+    : 'Not set';
+
+  const summary =
+    activeRun?.summary && ((activeRun.summary.results?.length ?? 0) > 0 || isRunActive)
+      ? activeRun.summary
+      : reportQuery.data?.validationSummary;
+
+  const isBusy = isStarting || isRunActive;
 
   return (
     <AppShell
@@ -102,12 +171,13 @@ export function ValidationPage() {
       <div className="space-y-5">
         <ExpandableSection
           title="How validation statuses work"
-          summary="ACTUAL vs SIMULATED vs NOT PERFORMED"
+          summary="ACTUAL vs SIMULATED vs NOT PERFORMED & run states"
         >
           <ul className="list-inside list-disc space-y-1 text-xs text-slate-600 dark:text-slate-300">
             <li><strong>ACTUAL (Docker)</strong>: Maven ran inside an isolated Docker container.</li>
             <li><strong>SIMULATED (Static)</strong>: Static estimate when Docker is unavailable and simulation is enabled.</li>
             <li><strong>NOT PERFORMED</strong>: Validation did not run. Never treated as a passed build.</li>
+            <li><strong>Run states</strong>: QUEUED, RUNNING, CANCELLATION REQUESTED, CANCELLED, PASS, FAIL, TIMEOUT, ERROR.</li>
           </ul>
         </ExpandableSection>
 
@@ -115,7 +185,7 @@ export function ValidationPage() {
           <CardHeader>
             <CardTitle>Run Representative-Context Validation</CardTitle>
             <CardDescription>
-              Select an allow-listed Maven lifecycle goal and timeout.
+              Select an allow-listed Maven lifecycle goal and configure the execution timeout.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -124,6 +194,7 @@ export function ValidationPage() {
                 <Select
                   label="Maven Lifecycle Goal"
                   error={form.formState.errors.goal?.message}
+                  disabled={isBusy}
                   {...form.register('goal')}
                 >
                   <option value="validate">validate</option>
@@ -132,21 +203,38 @@ export function ValidationPage() {
                   <option value="verify">verify</option>
                 </Select>
 
-                <Input
-                  label="Timeout (seconds)"
-                  type="number"
-                  min={5}
-                  max={600}
-                  hint="Allowed range: 5 to 600 seconds."
-                  error={form.formState.errors.timeoutSeconds?.message}
-                  {...form.register('timeoutSeconds')}
-                />
+                <div className="space-y-2">
+                  <Input
+                    label="Timeout (seconds)"
+                    type="number"
+                    min={1}
+                    step={1}
+                    disabled={isBusy || watchedUnlimited}
+                    hint={
+                      watchedUnlimited
+                        ? 'Unlimited timeout enabled — no artificial execution limit will be applied.'
+                        : 'Default: 600 seconds. Enter any positive whole number of seconds.'
+                    }
+                    error={watchedUnlimited ? undefined : form.formState.errors.timeoutSeconds?.message}
+                    {...form.register('timeoutSeconds')}
+                  />
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      disabled={isBusy}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      {...form.register('unlimitedTimeout')}
+                    />
+                    Unlimited timeout
+                  </label>
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-6 text-sm">
                 <label className="inline-flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"
+                    disabled={isBusy}
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                     {...form.register('networkIsolated')}
                   />
@@ -156,6 +244,7 @@ export function ValidationPage() {
                 <label className="inline-flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"
+                    disabled={isBusy}
                     className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                     {...form.register('simulateWhenUnavailable')}
                   />
@@ -163,41 +252,127 @@ export function ValidationPage() {
                 </label>
               </div>
 
-              <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Selected timeout:{' '}
+                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {selectedTimeoutLabel}
+                  </span>
+                </p>
                 <Button
                   type="submit"
-                  loading={runMutation.isPending}
+                  loading={isStarting}
+                  disabled={isRunActive}
                   icon={<Play className="h-4 w-4" />}
                 >
-                  {runMutation.isPending ? 'Running Validation…' : 'Run Validation'}
+                  {isRunActive ? 'Validation Running…' : isStarting ? 'Starting…' : 'Run Validation'}
                 </Button>
               </div>
             </form>
           </CardContent>
         </Card>
 
-        {runMutation.isPending && (
-          <ProcessingNotice
-            title="Validation in progress…"
-            detail={`Running Maven goal "${form.watch('goal')}" across representative build context(s).`}
-            meta={
-              <span className="font-mono tabular-nums text-indigo-800 dark:text-indigo-200">
-                Goal: {form.watch('goal')} • Elapsed: {elapsedSeconds}s
-                {reportQuery.data?.reduction?.representativeContextCount
-                  ? ` • Representatives: ${reportQuery.data.reduction.representativeContextCount}`
-                  : ''}
-              </span>
-            }
-          />
+        {activeRun && (isRunActive || isStarting) && (
+          <div className="space-y-3">
+            <ProcessingNotice
+              title={
+                isCancellationRequested
+                  ? 'Cancellation requested…'
+                  : activeRun.status === 'QUEUED'
+                  ? 'Validation queued…'
+                  : 'Validation in progress…'
+              }
+              detail={
+                isCancellationRequested
+                  ? 'Stopping active Docker container(s), terminating Maven processes, and preventing pending contexts from starting.'
+                  : `Running Maven goal "${activeRun.goal ?? watchedGoal}" across representative build context(s).`
+              }
+              meta={
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-indigo-800 dark:text-indigo-200">
+                    <ValidationRunStatusBadge
+                      status={isCancellationRequested ? 'CANCELLATION_REQUESTED' : activeRun.status}
+                    />
+                    <span>Goal: {activeRun.goal}</span>
+                    <span>
+                      • Timeout: {activeRun.unlimitedTimeout ? 'Unlimited' : `${activeRun.timeoutSeconds}s`}
+                    </span>
+                    <span>• Elapsed: {elapsedSeconds}s</span>
+                    <span>
+                      • Completed: {activeRun.completedRepresentatives}/{activeRun.totalRepresentatives}
+                    </span>
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    {confirmingStop && !isCancellationRequested ? (
+                      <>
+                        <span className="text-xs font-medium text-amber-800 dark:text-amber-200">
+                          Stop active validation?
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          loading={isCancelling}
+                          onClick={handleConfirmStop}
+                        >
+                          Confirm Stop
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setConfirmingStop(false)}
+                        >
+                          Keep Running
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="danger"
+                        disabled={isCancellationRequested || isCancelling}
+                        onClick={() => setConfirmingStop(true)}
+                        icon={<Square className="h-3.5 w-3.5" />}
+                      >
+                        {isCancellationRequested ? 'Cancellation Requested' : 'Stop Validation'}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              }
+            />
+          </div>
         )}
 
-        {runMutation.isError && (
-          <ErrorState title="Validation request failed" error={runMutation.error} />
+        {activeRun && !isRunActive && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/50">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-slate-700 dark:text-slate-300">Latest Run:</span>
+              <ValidationRunStatusBadge status={activeRun.status} />
+              <span className="font-mono text-slate-500">
+                Timeout: {activeRun.unlimitedTimeout ? 'Unlimited' : `${activeRun.timeoutSeconds}s`}
+              </span>
+              {activeRun.message && (
+                <span className="text-slate-600 dark:text-slate-400">• {activeRun.message}</span>
+              )}
+            </div>
+            <span className="font-mono text-slate-500">{activeRun.runId}</span>
+          </div>
+        )}
+
+        {Boolean(startError) && (
+          <ErrorState title="Validation request failed" error={startError} />
+        )}
+
+        {Boolean(cancelError) && (
+          <ErrorState title="Cancellation request failed" error={cancelError} />
         )}
 
         {summary && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-9">
               <Stat label="Representatives" value={summary.totalRepresentatives} />
               <Stat label="ACTUAL" value={summary.actualCount} />
               <Stat label="SIMULATED" value={summary.simulatedCount} />
@@ -205,6 +380,8 @@ export function ValidationPage() {
               <Stat label="Passed" value={summary.passedCount} />
               <Stat label="Failed" value={summary.failedCount} />
               <Stat label="Timed Out" value={summary.timedOutCount} />
+              <Stat label="Cancelled" value={summary.cancelledCount ?? 0} />
+              <Stat label="Errors" value={summary.errorCount ?? 0} />
             </div>
 
             {summary.simulatedCount > 0 && (
@@ -214,12 +391,21 @@ export function ValidationPage() {
               </Alert>
             )}
 
-            {summary.notPerformedCount > 0 && summary.actualCount === 0 && summary.simulatedCount === 0 && (
-              <Alert variant="warning" title="Validation Was Not Performed">
-                No representative contexts were validated in Docker. Inspect the reason column below
-                for details.
+            {(summary.cancelledCount ?? 0) > 0 && (
+              <Alert variant="warning" title="Validation Cancelled">
+                Validation was cancelled. Completed results and captured logs are preserved below.
               </Alert>
             )}
+
+            {summary.notPerformedCount > 0 &&
+              summary.actualCount === 0 &&
+              summary.simulatedCount === 0 &&
+              (summary.cancelledCount ?? 0) === 0 && (
+                <Alert variant="warning" title="Validation Was Not Performed">
+                  No representative contexts were validated in Docker. Inspect the reason column below
+                  for details.
+                </Alert>
+              )}
 
             <Card>
               <CardHeader>
@@ -247,7 +433,11 @@ export function ValidationPage() {
                           className="flex w-full flex-wrap items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-900/60"
                         >
                           <div className="flex flex-wrap items-center gap-2">
-                            {isOpen ? <ChevronDown className="h-4 w-4 text-slate-500" /> : <ChevronRight className="h-4 w-4 text-slate-500" />}
+                            {isOpen ? (
+                              <ChevronDown className="h-4 w-4 text-slate-500" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-slate-500" />
+                            )}
                             <span className="font-mono text-xs font-semibold">{res.contextId}</span>
                             <ValidationStatusBadge status={res.validationStatus} />
                             <BuildOutcomeBadge outcome={res.buildOutcome} />
@@ -273,7 +463,14 @@ export function ValidationPage() {
                             </dl>
 
                             {res.reason && (
-                              <Alert variant={res.validationStatus === 'ACTUAL' && res.buildOutcome === 'SUCCESS' ? 'success' : 'warning'} title="Status Reason">
+                              <Alert
+                                variant={
+                                  res.validationStatus === 'ACTUAL' && res.buildOutcome === 'SUCCESS'
+                                    ? 'success'
+                                    : 'warning'
+                                }
+                                title="Status Reason"
+                              >
                                 {res.reason}
                               </Alert>
                             )}

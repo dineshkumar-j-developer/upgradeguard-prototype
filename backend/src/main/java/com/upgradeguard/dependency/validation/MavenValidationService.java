@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -83,18 +84,41 @@ public class MavenValidationService {
         this.defaultCpuLimit = defaultCpuLimit;
     }
 
+    public void forceRemoveContainer(String containerName) {
+        dockerExecutor.forceRemoveContainer(containerName);
+    }
+
     public ValidationPolicy buildPolicy(
             ValidationGoal goal,
             Integer timeoutSeconds,
             Boolean simulateWhenUnavailable,
             Boolean networkIsolated
     ) {
+        return buildPolicy(goal, timeoutSeconds, false, simulateWhenUnavailable, networkIsolated);
+    }
+
+    public ValidationPolicy buildPolicy(
+            ValidationGoal goal,
+            Integer timeoutSeconds,
+            Boolean unlimitedTimeout,
+            Boolean simulateWhenUnavailable,
+            Boolean networkIsolated
+    ) {
+        boolean isUnlimited = Boolean.TRUE.equals(unlimitedTimeout);
+        Integer effectiveTimeout;
+        if (isUnlimited) {
+            effectiveTimeout = null;
+        } else if (timeoutSeconds != null) {
+            effectiveTimeout = timeoutSeconds;
+        } else {
+            effectiveTimeout = ValidationPolicy.DEFAULT_TIMEOUT_SECONDS;
+        }
         return new ValidationPolicy(
                 defaultEnabled,
                 defaultDockerEnabled,
                 simulateWhenUnavailable != null && simulateWhenUnavailable,
                 goal == null ? ValidationGoal.TEST : goal,
-                timeoutSeconds == null ? 120 : timeoutSeconds,
+                effectiveTimeout,
                 defaultMemoryLimit,
                 defaultCpuLimit,
                 networkIsolated == null || networkIsolated
@@ -131,6 +155,60 @@ public class MavenValidationService {
             RepositorySnapshot repositorySnapshot,
             SnapshotMaterializer snapshotMaterializer
     ) {
+        return validateRepresentatives(
+                originalBuildFiles,
+                contexts,
+                proposal,
+                reductionResult,
+                comparisons,
+                policy,
+                repositorySnapshot,
+                snapshotMaterializer,
+                null,
+                null
+        );
+    }
+
+    public List<RepresentativeValidationResult> validateRepresentatives(
+            List<BuildFileContent> originalBuildFiles,
+            List<MavenBuildContext> contexts,
+            UpgradeProposal proposal,
+            ContextReductionResult reductionResult,
+            List<ContextUpgradeComparisonResult> comparisons,
+            ValidationPolicy policy,
+            RepositorySnapshot repositorySnapshot,
+            SnapshotMaterializer snapshotMaterializer,
+            ValidationCancellationToken cancellationToken,
+            Consumer<RepresentativeValidationResult> onResult
+    ) {
+        return validateRepresentatives(
+                originalBuildFiles,
+                contexts,
+                proposal,
+                reductionResult,
+                comparisons,
+                policy,
+                repositorySnapshot,
+                snapshotMaterializer,
+                cancellationToken,
+                null,
+                onResult
+        );
+    }
+
+    public List<RepresentativeValidationResult> validateRepresentatives(
+            List<BuildFileContent> originalBuildFiles,
+            List<MavenBuildContext> contexts,
+            UpgradeProposal proposal,
+            ContextReductionResult reductionResult,
+            List<ContextUpgradeComparisonResult> comparisons,
+            ValidationPolicy policy,
+            RepositorySnapshot repositorySnapshot,
+            SnapshotMaterializer snapshotMaterializer,
+            ValidationCancellationToken cancellationToken,
+            Consumer<String> onContextStart,
+            Consumer<RepresentativeValidationResult> onResult
+    ) {
         Objects.requireNonNull(originalBuildFiles, "originalBuildFiles must not be null");
         Objects.requireNonNull(contexts, "contexts must not be null");
         Objects.requireNonNull(proposal, "proposal must not be null");
@@ -149,35 +227,58 @@ public class MavenValidationService {
             }
         }
 
-        boolean dockerReady = policy.enabled() && policy.dockerEnabled() && dockerExecutor.isDockerAvailable();
+        boolean dockerReady = (cancellationToken == null || !cancellationToken.isCancelled())
+                && policy.enabled()
+                && policy.dockerEnabled()
+                && dockerExecutor.isDockerAvailable();
 
         List<RepresentativeValidationResult> results = new ArrayList<>();
         for (ContextGroup group : reductionResult.groups()) {
             String repId = group.representativeContextId();
+            if (onContextStart != null) {
+                onContextStart.accept(repId);
+            }
             MavenBuildContext context = contextById.get(repId);
-            if (context == null) {
-                results.add(notPerformedResult(
+            RepresentativeValidationResult result;
+            if (cancellationToken != null && cancellationToken.isCancelled()) {
+                result = cancelledResult(
+                        repId,
+                        group,
+                        context,
+                        policy,
+                        Instant.now(),
+                        null,
+                        "",
+                        "",
+                        "Validation cancelled before this context started."
+                );
+            } else if (context == null) {
+                result = notPerformedResult(
                         repId,
                         group,
                         null,
                         policy,
                         "Representative context definition not found for contextId=" + repId,
                         List.of()
-                ));
-                continue;
+                );
+            } else {
+                result = validateSingleRepresentative(
+                        originalBuildFiles,
+                        context,
+                        group,
+                        proposal,
+                        comparisonById.get(repId),
+                        policy,
+                        dockerReady,
+                        repositorySnapshot,
+                        snapshotMaterializer,
+                        cancellationToken
+                );
             }
-
-            results.add(validateSingleRepresentative(
-                    originalBuildFiles,
-                    context,
-                    group,
-                    proposal,
-                    comparisonById.get(repId),
-                    policy,
-                    dockerReady,
-                    repositorySnapshot,
-                    snapshotMaterializer
-            ));
+            results.add(result);
+            if (onResult != null) {
+                onResult.accept(result);
+            }
         }
 
         return List.copyOf(results);
@@ -192,7 +293,8 @@ public class MavenValidationService {
             ValidationPolicy policy,
             boolean dockerReady,
             RepositorySnapshot repositorySnapshot,
-            SnapshotMaterializer snapshotMaterializer
+            SnapshotMaterializer snapshotMaterializer,
+            ValidationCancellationToken cancellationToken
     ) {
         Instant startedAt = Instant.now();
         List<String> activeProfiles = context.activeProfiles().stream().sorted().toList();
@@ -287,6 +389,20 @@ public class MavenValidationService {
                 );
             }
 
+            if (cancellationToken != null && cancellationToken.isCancelled()) {
+                return cancelledResult(
+                        context.contextId(),
+                        group,
+                        context,
+                        policy,
+                        startedAt,
+                        null,
+                        "",
+                        "",
+                        "Validation cancelled before Docker execution started."
+                );
+            }
+
             String image = selectDockerMavenImage(context.jdkVersion());
             String containerName = "ug-val-" + UUID.randomUUID().toString().substring(0, 12);
             List<String> mavenArgs = buildSafeMavenArgs(policy, activeProfiles, inactiveProfiles, context.userProperties());
@@ -301,16 +417,21 @@ public class MavenValidationService {
 
             String displayCommand = "docker " + String.join(" ", sanitizeDockerArgsForDisplay(dockerArgs));
             DockerCommandExecutor.DockerExecutionOutput output =
-                    dockerExecutor.run(containerName, dockerArgs, policy.timeoutSeconds());
+                    dockerExecutor.run(containerName, dockerArgs, policy.timeoutSeconds(), cancellationToken);
 
             Instant finishedAt = Instant.now();
             long durationMs = Math.max(0L, finishedAt.toEpochMilli() - startedAt.toEpochMilli());
 
             ValidationBuildOutcome outcome;
             String reason;
-            if (output.timedOut()) {
+            if (output.cancelled() || (cancellationToken != null && cancellationToken.isCancelled())) {
+                outcome = ValidationBuildOutcome.CANCELLED;
+                reason = "Maven validation was cancelled by user.";
+            } else if (output.timedOut()) {
                 outcome = ValidationBuildOutcome.TIMEOUT;
-                reason = "Maven validation timed out after " + policy.timeoutSeconds() + " seconds.";
+                reason = policy.unlimitedTimeout()
+                        ? "Maven validation timed out."
+                        : "Maven validation timed out after " + policy.timeoutSeconds() + " seconds.";
             } else if (output.exitCode() == 0) {
                 outcome = ValidationBuildOutcome.SUCCESS;
                 reason = "Isolated Docker Maven build succeeded (" + snapshotProvenance + ").";
@@ -375,6 +496,19 @@ public class MavenValidationService {
             );
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            if (cancellationToken != null && cancellationToken.isCancelled()) {
+                return cancelledResult(
+                        context.contextId(),
+                        group,
+                        context,
+                        policy,
+                        startedAt,
+                        null,
+                        "",
+                        "",
+                        "Validation cancelled while preparing or executing isolated container."
+                );
+            }
             return notPerformedResult(
                     context.contextId(),
                     group,
@@ -487,6 +621,44 @@ public class MavenValidationService {
                 "",
                 simulationNote,
                 limitations
+        );
+    }
+
+    private RepresentativeValidationResult cancelledResult(
+            String contextId,
+            ContextGroup group,
+            MavenBuildContext context,
+            ValidationPolicy policy,
+            Instant startedAt,
+            String command,
+            String stdout,
+            String stderr,
+            String reason
+    ) {
+        Instant finishedAt = Instant.now();
+        return new RepresentativeValidationResult(
+                contextId,
+                group.groupId(),
+                group.signatureHash(),
+                group.memberContextIds(),
+                ValidationStatus.NOT_PERFORMED,
+                ValidationBuildOutcome.CANCELLED,
+                policy.goal().mavenGoal(),
+                command,
+                context == null ? null : context.jdkVersion(),
+                DEFAULT_MAVEN_VERSION,
+                context == null ? null : context.osName(),
+                context == null ? List.of() : context.activeProfiles().stream().sorted().toList(),
+                context == null ? List.of() : context.deactivatedProfiles().stream().sorted().toList(),
+                startedAt,
+                finishedAt,
+                Math.max(0L, finishedAt.toEpochMilli() - startedAt.toEpochMilli()),
+                null,
+                false,
+                sanitizeSecrets(stdout),
+                sanitizeSecrets(stderr),
+                reason,
+                REPRESENTATIVE_LIMITATIONS
         );
     }
 

@@ -38,7 +38,23 @@ export type UpgradeOriginType =
 
 export type ValidationStatus = 'ACTUAL' | 'SIMULATED' | 'NOT_PERFORMED';
 
-export type ValidationBuildOutcome = 'SUCCESS' | 'FAILURE' | 'TIMEOUT' | 'NOT_APPLICABLE';
+export type ValidationBuildOutcome =
+  | 'SUCCESS'
+  | 'FAILURE'
+  | 'TIMEOUT'
+  | 'ERROR'
+  | 'CANCELLED'
+  | 'NOT_APPLICABLE';
+
+export type ValidationRunStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'CANCELLATION_REQUESTED'
+  | 'CANCELLED'
+  | 'PASS'
+  | 'FAIL'
+  | 'TIMEOUT'
+  | 'ERROR';
 
 export type ValidationGoalValue = 'validate' | 'compile' | 'test' | 'verify';
 
@@ -494,7 +510,8 @@ export interface UpgradeAnalysisResponse {
 
 export interface ValidationRequest {
   goal?: ValidationGoalValue;
-  timeoutSeconds?: number;
+  timeoutSeconds?: number | null;
+  unlimitedTimeout?: boolean;
   simulateWhenUnavailable?: boolean;
   networkIsolated?: boolean;
 }
@@ -532,7 +549,29 @@ export interface ValidationSummaryDto {
   passedCount: number;
   failedCount: number;
   timedOutCount: number;
+  cancelledCount?: number;
+  errorCount?: number;
   results: RepresentativeValidationResult[];
+}
+
+export interface ValidationRunDto {
+  runId: string;
+  analysisId: string;
+  projectId: string;
+  repositoryUrl?: string | null;
+  status: ValidationRunStatus;
+  goal: string;
+  currentContextId?: string | null;
+  timeoutSeconds: number | null;
+  unlimitedTimeout: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+  totalRepresentatives: number;
+  completedRepresentatives: number;
+  cancelledRepresentatives: number;
+  cancellationRequested: boolean;
+  summary: ValidationSummaryDto;
+  message: string | null;
 }
 
 export interface ValidationResponse {

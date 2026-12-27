@@ -3,6 +3,7 @@ import type {
   EffectiveModelStatus,
   ResolutionStatus,
   ValidationBuildOutcome,
+  ValidationRunStatus,
   ValidationStatus,
 } from '../../types/api';
 
@@ -47,9 +48,26 @@ export function BuildOutcomeBadge({ outcome }: { outcome: ValidationBuildOutcome
     SUCCESS: 'success',
     FAILURE: 'danger',
     TIMEOUT: 'warning',
+    ERROR: 'danger',
+    CANCELLED: 'warning',
     NOT_APPLICABLE: 'neutral',
   };
   return <Badge variant={map[outcome] ?? 'neutral'}>{outcome.replace('_', ' ')}</Badge>;
+}
+
+export function ValidationRunStatusBadge({ status }: { status: ValidationRunStatus }) {
+  const map: Record<ValidationRunStatus, { variant: BadgeVariant; label: string }> = {
+    QUEUED: { variant: 'neutral', label: 'QUEUED' },
+    RUNNING: { variant: 'info', label: 'RUNNING' },
+    CANCELLATION_REQUESTED: { variant: 'warning', label: 'CANCELLATION REQUESTED' },
+    CANCELLED: { variant: 'warning', label: 'CANCELLED' },
+    PASS: { variant: 'success', label: 'PASS' },
+    FAIL: { variant: 'danger', label: 'FAIL' },
+    TIMEOUT: { variant: 'warning', label: 'TIMEOUT' },
+    ERROR: { variant: 'danger', label: 'ERROR' },
+  };
+  const entry = map[status] ?? { variant: 'neutral', label: status };
+  return <Badge variant={entry.variant}>{entry.label}</Badge>;
 }
 
 export function overallStatusDescription(status: string | null | undefined): string {

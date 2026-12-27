@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Sidebar } from './Sidebar';
 import { TopBar, type BreadcrumbItem } from './TopBar';
+import { ActiveValidationBanner } from './ActiveValidationBanner';
 
 export function AppShell({
   title,
@@ -23,6 +24,7 @@ export function AppShell({
 
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onOpenMobileMenu={() => setMobileOpen(true)} breadcrumbs={breadcrumbs} />
+        <ActiveValidationBanner />
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 py-5 sm:px-6 lg:px-8">
           <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

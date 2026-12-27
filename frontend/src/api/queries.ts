@@ -19,6 +19,10 @@ export const queryKeys = {
   signatures: (analysisId: string) => ['analysis', analysisId, 'signatures'] as const,
   groups: (analysisId: string) => ['analysis', analysisId, 'groups'] as const,
   report: (analysisId: string) => ['analysis', analysisId, 'report'] as const,
+  validationRunLatest: (analysisId: string) =>
+    ['analysis', analysisId, 'validation', 'runs', 'latest'] as const,
+  validationRun: (analysisId: string, runId: string) =>
+    ['analysis', analysisId, 'validation', 'runs', runId] as const,
 };
 
 function shouldRetry(failureCount: number, error: unknown): boolean {
@@ -153,6 +157,47 @@ export function useRunValidation(analysisId: string) {
     mutationFn: (payload: ValidationRequest) =>
       upgradeGuardApi.runValidation(analysisId, payload),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.report(analysisId) });
+    },
+  });
+}
+
+export function isActiveValidationStatus(status: string | undefined): boolean {
+  return status === 'QUEUED' || status === 'RUNNING' || status === 'CANCELLATION_REQUESTED';
+}
+
+export function useStartValidationRun(analysisId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: ValidationRequest) =>
+      upgradeGuardApi.startValidationRun(analysisId, payload),
+    onSuccess: (run) => {
+      queryClient.setQueryData(queryKeys.validationRunLatest(analysisId), run);
+      queryClient.setQueryData(queryKeys.validationRun(analysisId, run.runId), run);
+    },
+  });
+}
+
+export function useLatestValidationRun(analysisId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.validationRunLatest(analysisId ?? ''),
+    queryFn: ({ signal }) => upgradeGuardApi.getLatestValidationRun(analysisId!, signal),
+    enabled: Boolean(analysisId),
+    retry: shouldRetry,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return isActiveValidationStatus(status) ? 1000 : false;
+    },
+  });
+}
+
+export function useCancelValidationRun(analysisId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) => upgradeGuardApi.cancelValidationRun(analysisId, runId),
+    onSuccess: (run) => {
+      queryClient.setQueryData(queryKeys.validationRunLatest(analysisId), run);
+      queryClient.setQueryData(queryKeys.validationRun(analysisId, run.runId), run);
       queryClient.invalidateQueries({ queryKey: queryKeys.report(analysisId) });
     },
   });

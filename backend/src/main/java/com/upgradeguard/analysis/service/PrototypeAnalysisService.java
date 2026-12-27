@@ -20,12 +20,14 @@ import com.upgradeguard.analysis.dto.UpgradeAnalysisResponse;
 import com.upgradeguard.analysis.dto.UpgradeProposalRequest;
 import com.upgradeguard.analysis.dto.ValidationRequest;
 import com.upgradeguard.analysis.dto.ValidationResponse;
+import com.upgradeguard.analysis.dto.ValidationRunDto;
 import com.upgradeguard.analysis.dto.ValidationSummaryDto;
 import com.upgradeguard.analysis.pdf.PdfReportService;
 import com.upgradeguard.analysis.pdf.PdfReportSource;
 import com.upgradeguard.analysis.store.PrototypeAnalysisStore;
 import com.upgradeguard.analysis.store.PrototypeAnalysisStore.ProjectAnalysisRecord;
 import com.upgradeguard.analysis.store.PrototypeAnalysisStore.UpgradeAnalysisRecord;
+import com.upgradeguard.analysis.store.PrototypeAnalysisStore.ValidationRunRecord;
 import com.upgradeguard.common.exception.BadRequestException;
 import com.upgradeguard.common.exception.ConflictException;
 import com.upgradeguard.common.exception.ResourceNotFoundException;
@@ -61,8 +63,10 @@ import com.upgradeguard.dependency.upgrade.UpgradeProposal;
 import com.upgradeguard.dependency.validation.MavenValidationService;
 import com.upgradeguard.dependency.validation.RepresentativeValidationResult;
 import com.upgradeguard.dependency.validation.ValidationBuildOutcome;
+import com.upgradeguard.dependency.validation.ValidationCancellationToken;
 import com.upgradeguard.dependency.validation.ValidationGoal;
 import com.upgradeguard.dependency.validation.ValidationPolicy;
+import com.upgradeguard.dependency.validation.ValidationRunStatus;
 import com.upgradeguard.dependency.validation.ValidationStatus;
 import com.upgradeguard.github.dto.RepositorySnapshot;
 import com.upgradeguard.github.service.GitHubService;
@@ -83,8 +87,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Coordinates the full UpgradeGuard REST workflow without duplicating domain
@@ -108,6 +115,11 @@ public class PrototypeAnalysisService {
     private final MavenValidationService validationService;
     private final PdfReportService pdfReportService;
     private final Path defaultLocalRepository;
+    private final ExecutorService validationExecutor = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "ug-validation-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public PrototypeAnalysisService(
             GitHubService gitHubService,
@@ -431,6 +443,7 @@ public class PrototypeAnalysisService {
         ValidationPolicy policy = validationService.buildPolicy(
                 goal,
                 request == null ? null : request.timeoutSeconds(),
+                request == null ? null : request.unlimitedTimeout(),
                 request == null ? null : request.simulateWhenUnavailable(),
                 request == null ? null : request.networkIsolated()
         );
@@ -459,6 +472,223 @@ public class PrototypeAnalysisService {
         );
         analysisRecord.setValidationResponse(response);
         return response;
+    }
+
+    public ValidationRunDto startValidationRun(String analysisId, ValidationRequest request) {
+        UpgradeAnalysisRecord analysisRecord = requireAnalysis(analysisId);
+        ProjectAnalysisRecord projectRecord = requireProject(analysisRecord.projectId());
+        UpgradeAnalysisResult raw = analysisRecord.rawResult();
+
+        ValidationGoal goal = request == null
+                ? ValidationGoal.TEST
+                : ValidationGoal.fromString(request.goal());
+        ValidationPolicy policy = validationService.buildPolicy(
+                goal,
+                request == null ? null : request.timeoutSeconds(),
+                request == null ? null : request.unlimitedTimeout(),
+                request == null ? null : request.simulateWhenUnavailable(),
+                request == null ? null : request.networkIsolated()
+        );
+
+        List<MavenBuildContext> contexts = raw.contextGenerationResult() == null
+                ? List.of()
+                : raw.contextGenerationResult().contexts();
+
+        String runId = UUID.randomUUID().toString();
+        ValidationCancellationToken token = new ValidationCancellationToken(validationService::forceRemoveContainer);
+        ValidationRunRecord runRecord = new ValidationRunRecord(
+                runId,
+                analysisId,
+                analysisRecord.projectId(),
+                analysisRecord.response().repositoryUrl(),
+                policy.goal().mavenGoal(),
+                policy.timeoutSeconds(),
+                policy.unlimitedTimeout(),
+                Instant.now(),
+                raw.reductionResult().groups().size(),
+                token
+        );
+        runRecord.setLatestDto(toValidationRunDto(runRecord));
+        store.saveValidationRun(runRecord);
+
+        validationExecutor.submit(() -> {
+            runRecord.markRunning();
+            runRecord.setLatestDto(toValidationRunDto(runRecord));
+            try {
+                List<RepresentativeValidationResult> results = validationService.validateRepresentatives(
+                        projectRecord.buildFiles(),
+                        contexts,
+                        raw.proposal(),
+                        raw.reductionResult(),
+                        raw.comparisons(),
+                        policy,
+                        projectRecord.snapshot(),
+                        gitHubService::materializeSnapshotAtCommit,
+                        token,
+                        contextId -> {
+                            runRecord.setCurrentContextId(contextId);
+                            runRecord.setLatestDto(toValidationRunDto(runRecord));
+                        },
+                        partial -> {
+                            runRecord.appendPartialResult(partial);
+                            runRecord.setLatestDto(toValidationRunDto(runRecord));
+                        }
+                );
+                runRecord.setCurrentContextId(null);
+
+                ValidationSummaryDto summary = buildValidationSummary(results);
+                ValidationRunStatus finalStatus = determineValidationRunStatus(summary, token.isCancelled());
+                Instant finishedAt = Instant.now();
+                String message = switch (finalStatus) {
+                    case CANCELLED -> "Validation cancelled. Partial results and logs were preserved.";
+                    case TIMEOUT -> "Validation timed out.";
+                    case ERROR -> "Validation did not complete cleanly or encountered an error.";
+                    case FAIL -> "Validation failed for one or more representative contexts.";
+                    case PASS -> "Validation completed successfully.";
+                    default -> "Validation finished.";
+                };
+
+                ValidationResponse response = new ValidationResponse(
+                        analysisId,
+                        analysisRecord.projectId(),
+                        finishedAt,
+                        summary
+                );
+                analysisRecord.setValidationResponse(response);
+
+                ValidationRunDto finalDto = new ValidationRunDto(
+                        runRecord.runId(),
+                        runRecord.analysisId(),
+                        runRecord.projectId(),
+                        runRecord.repositoryUrl(),
+                        finalStatus,
+                        runRecord.goal(),
+                        null,
+                        runRecord.timeoutSeconds(),
+                        runRecord.unlimitedTimeout(),
+                        runRecord.startedAt(),
+                        finishedAt,
+                        runRecord.totalRepresentatives(),
+                        results.size(),
+                        summary.cancelledCount(),
+                        runRecord.isCancellationRequested(),
+                        summary,
+                        message
+                );
+                runRecord.finish(finalStatus, finishedAt, message, finalDto);
+            } catch (Exception e) {
+                runRecord.setCurrentContextId(null);
+                Instant finishedAt = Instant.now();
+                List<RepresentativeValidationResult> partials = runRecord.snapshotPartialResults();
+                ValidationSummaryDto summary = buildValidationSummary(partials);
+                ValidationRunStatus finalStatus = token.isCancelled()
+                        ? ValidationRunStatus.CANCELLED
+                        : ValidationRunStatus.ERROR;
+                String message = token.isCancelled()
+                        ? "Validation cancelled."
+                        : "Validation execution error: " + e.getMessage();
+                ValidationRunDto finalDto = new ValidationRunDto(
+                        runRecord.runId(),
+                        runRecord.analysisId(),
+                        runRecord.projectId(),
+                        runRecord.repositoryUrl(),
+                        finalStatus,
+                        runRecord.goal(),
+                        null,
+                        runRecord.timeoutSeconds(),
+                        runRecord.unlimitedTimeout(),
+                        runRecord.startedAt(),
+                        finishedAt,
+                        runRecord.totalRepresentatives(),
+                        partials.size(),
+                        summary.cancelledCount(),
+                        runRecord.isCancellationRequested(),
+                        summary,
+                        message
+                );
+                runRecord.finish(finalStatus, finishedAt, message, finalDto);
+            }
+        });
+
+        return runRecord.latestDto();
+    }
+
+    public ValidationRunDto getValidationRun(String analysisId, String runId) {
+        requireAnalysis(analysisId);
+        ValidationRunRecord run = store.findValidationRun(runId)
+                .filter(r -> r.analysisId().equals(analysisId))
+                .orElseThrow(() -> new ResourceNotFoundException("Validation run not found: " + runId));
+        return toValidationRunDto(run);
+    }
+
+    public Optional<ValidationRunDto> getLatestValidationRun(String analysisId) {
+        requireAnalysis(analysisId);
+        return store.findLatestValidationRun(analysisId).map(this::toValidationRunDto);
+    }
+
+    public List<ValidationRunDto> getActiveValidationRuns() {
+        return store.findActiveValidationRuns().stream()
+                .map(this::toValidationRunDto)
+                .toList();
+    }
+
+    public ValidationRunDto cancelValidationRun(String analysisId, String runId) {
+        requireAnalysis(analysisId);
+        ValidationRunRecord run = store.findValidationRun(runId)
+                .filter(r -> r.analysisId().equals(analysisId))
+                .orElseThrow(() -> new ResourceNotFoundException("Validation run not found: " + runId));
+
+        boolean requested = run.requestCancellation();
+        if (requested) {
+            run.cancellationToken().cancel();
+            ValidationRunDto updated = toValidationRunDto(run);
+            run.setLatestDto(updated);
+            return updated;
+        }
+        return toValidationRunDto(run);
+    }
+
+    private ValidationRunDto toValidationRunDto(ValidationRunRecord run) {
+        List<RepresentativeValidationResult> partials = run.snapshotPartialResults();
+        ValidationSummaryDto summary = buildValidationSummary(partials);
+        return new ValidationRunDto(
+                run.runId(),
+                run.analysisId(),
+                run.projectId(),
+                run.repositoryUrl(),
+                run.status(),
+                run.goal(),
+                run.currentContextId(),
+                run.timeoutSeconds(),
+                run.unlimitedTimeout(),
+                run.startedAt(),
+                run.finishedAt(),
+                run.totalRepresentatives(),
+                partials.size(),
+                summary.cancelledCount(),
+                run.isCancellationRequested(),
+                summary,
+                run.message()
+        );
+    }
+
+    private ValidationRunStatus determineValidationRunStatus(ValidationSummaryDto summary, boolean cancelled) {
+        if (cancelled || summary.cancelledCount() > 0) {
+            return ValidationRunStatus.CANCELLED;
+        }
+        if (summary.timedOutCount() > 0) {
+            return ValidationRunStatus.TIMEOUT;
+        }
+        if (summary.errorCount() > 0) {
+            return ValidationRunStatus.ERROR;
+        }
+        if (summary.failedCount() > 0) {
+            return ValidationRunStatus.FAIL;
+        }
+        if (summary.actualCount() > 0 && summary.passedCount() == summary.actualCount() && summary.notPerformedCount() == 0) {
+            return ValidationRunStatus.PASS;
+        }
+        return ValidationRunStatus.ERROR;
     }
 
     public FinalAnalysisReportResponse getReport(String analysisId) {
@@ -573,6 +803,8 @@ public class PrototypeAnalysisService {
         int passed = 0;
         int failed = 0;
         int timedOut = 0;
+        int cancelled = 0;
+        int errors = 0;
 
         for (RepresentativeValidationResult r : results) {
             switch (r.validationStatus()) {
@@ -584,6 +816,8 @@ public class PrototypeAnalysisService {
                 case SUCCESS -> passed++;
                 case FAILURE -> failed++;
                 case TIMEOUT -> timedOut++;
+                case CANCELLED -> cancelled++;
+                case ERROR -> errors++;
                 case NOT_APPLICABLE -> {
                 }
             }
@@ -597,6 +831,8 @@ public class PrototypeAnalysisService {
                 passed,
                 failed,
                 timedOut,
+                cancelled,
+                errors,
                 results
         );
     }
@@ -619,13 +855,17 @@ public class PrototypeAnalysisService {
             UpgradeAnalysisResponse analysisResp,
             ValidationSummaryDto validationSummary
     ) {
-        if (validationSummary.failedCount() > 0 || validationSummary.timedOutCount() > 0) {
+        if (validationSummary.failedCount() > 0
+                || validationSummary.timedOutCount() > 0
+                || validationSummary.errorCount() > 0) {
             return "VALIDATION_FAILED";
         }
         if (analysisResp.hasAnyResolutionFailures()) {
             return "INCOMPLETE_RESOLUTION";
         }
-        if (analysisResp.hasAnyPotentialConflicts() || validationSummary.actualCount() == 0) {
+        if (validationSummary.cancelledCount() > 0
+                || analysisResp.hasAnyPotentialConflicts()
+                || validationSummary.actualCount() == 0) {
             return "ATTENTION_REQUIRED";
         }
         return "READY_FOR_REVIEW";

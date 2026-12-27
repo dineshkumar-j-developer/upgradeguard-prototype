@@ -16,6 +16,7 @@ import type {
   UpgradeProposalRequest,
   ValidationRequest,
   ValidationResponse,
+  ValidationRunDto,
 } from '../types/api';
 import {
   apiFetchPdf,
@@ -155,6 +156,54 @@ export const upgradeGuardApi = {
         body: payload ?? {},
       },
     );
+  },
+
+  startValidationRun(
+    analysisId: string,
+    payload?: ValidationRequest,
+  ): Promise<ValidationRunDto> {
+    return apiRequest<ValidationRunDto>(
+      `/analysis/${encodeURIComponent(analysisId)}/validation/runs`,
+      {
+        method: 'POST',
+        body: payload ?? {},
+      },
+    );
+  },
+
+  getLatestValidationRun(
+    analysisId: string,
+    signal?: AbortSignal,
+  ): Promise<ValidationRunDto | null> {
+    return apiRequest<ValidationRunDto | null>(
+      `/analysis/${encodeURIComponent(analysisId)}/validation/runs/latest`,
+      { signal },
+    );
+  },
+
+  getValidationRun(
+    analysisId: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<ValidationRunDto> {
+    return apiRequest<ValidationRunDto>(
+      `/analysis/${encodeURIComponent(analysisId)}/validation/runs/${encodeURIComponent(runId)}`,
+      { signal },
+    );
+  },
+
+  cancelValidationRun(
+    analysisId: string,
+    runId: string,
+  ): Promise<ValidationRunDto> {
+    return apiRequest<ValidationRunDto>(
+      `/analysis/${encodeURIComponent(analysisId)}/validation/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: 'POST' },
+    );
+  },
+
+  getActiveValidationRuns(signal?: AbortSignal): Promise<ValidationRunDto[]> {
+    return apiRequest<ValidationRunDto[]>('/validation/runs/active', { signal });
   },
 
   // --------------------------------------------------------------------------

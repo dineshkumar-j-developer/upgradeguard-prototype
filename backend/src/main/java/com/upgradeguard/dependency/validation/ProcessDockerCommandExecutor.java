@@ -13,14 +13,16 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Executes Docker commands using {@link ProcessBuilder} with strict timeouts,
- * bounded output capture, and forced container cleanup on timeout.
+ * Executes Docker commands using {@link ProcessBuilder} with configurable
+ * finite or unlimited timeouts, bounded output capture, cooperative
+ * cancellation, and forced container cleanup on timeout or cancellation.
  */
 @Component
 public class ProcessDockerCommandExecutor implements DockerCommandExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(ProcessDockerCommandExecutor.class);
     private static final int MAX_OUTPUT_BYTES = 64 * 1024;
+    private static final long POLL_INTERVAL_MS = 200L;
 
     @Override
     public boolean isDockerAvailable() {
@@ -46,41 +48,98 @@ public class ProcessDockerCommandExecutor implements DockerCommandExecutor {
     public DockerExecutionOutput run(
             String containerName,
             List<String> dockerArgs,
-            int timeoutSeconds
+            Integer timeoutSeconds,
+            ValidationCancellationToken cancellationToken
     ) throws IOException, InterruptedException {
+        if (timeoutSeconds != null && timeoutSeconds < 1) {
+            throw new IllegalArgumentException("timeoutSeconds must be a positive integer or null for unlimited");
+        }
+        if (cancellationToken != null && cancellationToken.isCancelled()) {
+            forceRemoveContainer(containerName);
+            return new DockerExecutionOutput(-1, false, true, "", "Validation cancelled before container started.");
+        }
+
         List<String> command = new ArrayList<>();
         command.add("docker");
         command.addAll(dockerArgs);
 
         Process process = new ProcessBuilder(command).start();
+        if (cancellationToken != null) {
+            cancellationToken.register(containerName, process);
+        }
 
         StreamCollector stdoutCollector = new StreamCollector(process.getInputStream());
         StreamCollector stderrCollector = new StreamCollector(process.getErrorStream());
         Thread outThread = new Thread(stdoutCollector, "docker-stdout-" + containerName);
         Thread errThread = new Thread(stderrCollector, "docker-stderr-" + containerName);
+        outThread.setDaemon(true);
+        errThread.setDaemon(true);
         outThread.start();
         errThread.start();
 
-        boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-        boolean timedOut = !finished;
-        if (timedOut) {
-            process.destroyForcibly();
-            forceRemoveContainer(containerName);
+        boolean timedOut = false;
+        boolean cancelled = false;
+        long deadlineNanos = timeoutSeconds == null
+                ? Long.MAX_VALUE
+                : System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+
+        try {
+            while (true) {
+                if (cancellationToken != null && cancellationToken.isCancelled()) {
+                    cancelled = true;
+                    break;
+                }
+
+                long waitMs = POLL_INTERVAL_MS;
+                if (timeoutSeconds != null) {
+                    long remainingNanos = deadlineNanos - System.nanoTime();
+                    if (remainingNanos <= 0L) {
+                        timedOut = true;
+                        break;
+                    }
+                    long remainingMs = TimeUnit.NANOSECONDS.toMillis(remainingNanos);
+                    waitMs = Math.max(1L, Math.min(POLL_INTERVAL_MS, remainingMs));
+                }
+
+                if (process.waitFor(waitMs, TimeUnit.MILLISECONDS)) {
+                    break;
+                }
+            }
+
+            if (cancelled || timedOut) {
+                process.destroyForcibly();
+                forceRemoveContainer(containerName);
+            }
+        } catch (InterruptedException e) {
+            if (cancellationToken != null && cancellationToken.isCancelled()) {
+                cancelled = true;
+                process.destroyForcibly();
+                forceRemoveContainer(containerName);
+            } else {
+                process.destroyForcibly();
+                forceRemoveContainer(containerName);
+                throw e;
+            }
+        } finally {
+            if (cancellationToken != null) {
+                cancellationToken.unregister(containerName);
+            }
+            outThread.join(2000);
+            errThread.join(2000);
         }
 
-        outThread.join(2000);
-        errThread.join(2000);
-
-        int exitCode = timedOut ? -1 : process.exitValue();
+        int exitCode = (timedOut || cancelled) ? -1 : process.exitValue();
         return new DockerExecutionOutput(
                 exitCode,
                 timedOut,
+                cancelled,
                 stdoutCollector.content(),
                 stderrCollector.content()
         );
     }
 
-    private void forceRemoveContainer(String containerName) {
+    @Override
+    public void forceRemoveContainer(String containerName) {
         if (containerName == null || containerName.isBlank()) {
             return;
         }
@@ -88,9 +147,12 @@ public class ProcessDockerCommandExecutor implements DockerCommandExecutor {
             Process cleanup = new ProcessBuilder("docker", "rm", "-f", containerName)
                     .redirectErrorStream(true)
                     .start();
-            cleanup.waitFor(5, TimeUnit.SECONDS);
+            boolean finished = cleanup.waitFor(5, TimeUnit.SECONDS);
+            if (!finished) {
+                cleanup.destroyForcibly();
+            }
         } catch (Exception e) {
-            log.warn("Unable to force-remove timed-out container {}", containerName, e);
+            log.warn("Unable to force-remove container {}", containerName, e);
         }
     }
 

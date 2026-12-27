@@ -562,4 +562,164 @@ class MavenValidationServiceTest {
                 r.validationStatus() == ValidationStatus.NOT_PERFORMED
                         && r.reason().contains("Unsafe characters")));
     }
+
+    @Test
+    void shouldDefaultTimeoutTo600SecondsAndSupportCustomAndUnlimitedModes() {
+        assertEquals(600, ValidationPolicy.defaultPolicy().timeoutSeconds());
+        assertFalse(ValidationPolicy.defaultPolicy().unlimitedTimeout());
+
+        DockerCommandExecutor executor = new DockerCommandExecutor() {
+            @Override
+            public boolean isDockerAvailable() {
+                return false;
+            }
+        };
+        MavenValidationService service = new MavenValidationService(
+                executor, upgradeApplier, true, true, "1024m", "1.0"
+        );
+
+        ValidationPolicy defaultFromNull = service.buildPolicy(ValidationGoal.TEST, null, false, true);
+        assertEquals(600, defaultFromNull.timeoutSeconds());
+        assertFalse(defaultFromNull.unlimitedTimeout());
+
+        ValidationPolicy customLong = service.buildPolicy(ValidationGoal.TEST, 1200, false, false, true);
+        assertEquals(1200, customLong.timeoutSeconds());
+        assertFalse(customLong.unlimitedTimeout());
+
+        ValidationPolicy unlimited = service.buildPolicy(ValidationGoal.TEST, 120, true, false, true);
+        assertNull(unlimited.timeoutSeconds());
+        assertTrue(unlimited.unlimitedTimeout());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.buildPolicy(ValidationGoal.TEST, 0, false, false, true));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.buildPolicy(ValidationGoal.TEST, -30, false, false, true));
+    }
+
+    @Test
+    void shouldPassUnlimitedTimeoutToExecutorAsNull() throws Exception {
+        Path projectDir = createCompleteLocalProject("repo-unlimited");
+        List<Integer> observedTimeouts = new ArrayList<>();
+
+        DockerCommandExecutor executor = new DockerCommandExecutor() {
+            @Override
+            public boolean isDockerAvailable() {
+                return true;
+            }
+
+            @Override
+            public DockerExecutionOutput run(
+                    String containerName,
+                    List<String> dockerArgs,
+                    Integer timeoutSeconds,
+                    ValidationCancellationToken token
+            ) {
+                observedTimeouts.add(timeoutSeconds);
+                return new DockerExecutionOutput(0, false, false, "BUILD SUCCESS", "");
+            }
+        };
+
+        MavenValidationService service = new MavenValidationService(
+                executor, upgradeApplier, true, true, "1024m", "1.0"
+        );
+        ValidationPolicy unlimited = service.buildPolicy(ValidationGoal.COMPILE, null, true, false, true);
+
+        List<RepresentativeValidationResult> results = service.validateRepresentatives(
+                sampleBuildFiles(),
+                List.of(ctx("ctx-1", Set.of(), Map.of(), projectDir), ctx("ctx-4", Set.of(), Map.of(), projectDir)),
+                sampleProposal(),
+                twoGroupsForFourContexts(),
+                List.of(),
+                unlimited,
+                null,
+                null,
+                new ValidationCancellationToken(),
+                null
+        );
+
+        assertEquals(2, observedTimeouts.size());
+        assertNull(observedTimeouts.get(0));
+        assertNull(observedTimeouts.get(1));
+        assertTrue(results.stream().allMatch(r -> r.buildOutcome() == ValidationBuildOutcome.SUCCESS));
+    }
+
+    @Test
+    void shouldCancelRunningValidationPreserveLogsAndSkipPendingContexts() throws Exception {
+        Path projectDir = createCompleteLocalProject("repo-cancel");
+        List<String> startedContainers = new ArrayList<>();
+        List<String> removedContainers = new ArrayList<>();
+        List<RepresentativeValidationResult> partialResults = new ArrayList<>();
+
+        ValidationCancellationToken token = new ValidationCancellationToken(removedContainers::add);
+
+        DockerCommandExecutor executor = new DockerCommandExecutor() {
+            @Override
+            public boolean isDockerAvailable() {
+                return true;
+            }
+
+            @Override
+            public DockerExecutionOutput run(
+                    String containerName,
+                    List<String> dockerArgs,
+                    Integer timeoutSeconds,
+                    ValidationCancellationToken cancellationToken
+            ) {
+                startedContainers.add(containerName);
+                cancellationToken.register(containerName, null);
+                cancellationToken.cancel();
+                return new DockerExecutionOutput(-1, false, true, "partial stdout line", "partial stderr line");
+            }
+        };
+
+        MavenValidationService service = new MavenValidationService(
+                executor, upgradeApplier, true, true, "1024m", "1.0"
+        );
+
+        List<RepresentativeValidationResult> results = service.validateRepresentatives(
+                sampleBuildFiles(),
+                List.of(ctx("ctx-1", Set.of(), Map.of(), projectDir), ctx("ctx-4", Set.of(), Map.of(), projectDir)),
+                sampleProposal(),
+                twoGroupsForFourContexts(),
+                List.of(),
+                ValidationPolicy.defaultPolicy(),
+                null,
+                null,
+                token,
+                partialResults::add
+        );
+
+        // Only the first container should have started; the second context must be skipped.
+        assertEquals(1, startedContainers.size());
+        assertEquals(startedContainers, removedContainers);
+        assertEquals(2, results.size());
+        assertEquals(2, partialResults.size());
+
+        assertEquals(ValidationBuildOutcome.CANCELLED, results.get(0).buildOutcome());
+        assertEquals("partial stdout line", results.get(0).stdout());
+        assertEquals("partial stderr line", results.get(0).stderr());
+        assertEquals(ValidationBuildOutcome.CANCELLED, results.get(1).buildOutcome());
+        assertTrue(results.get(1).reason().contains("cancelled before this context started"));
+    }
+
+    @Test
+    void shouldHandleIdempotentMultiContainerCancellation() {
+        List<String> removed = new ArrayList<>();
+        ValidationCancellationToken token = new ValidationCancellationToken(removed::add);
+
+        token.register("container-a", null);
+        token.register("container-b", null);
+        assertEquals(2, token.activeCount());
+
+        assertTrue(token.cancel());
+        assertFalse(token.cancel());
+        assertTrue(token.isCancelled());
+        assertEquals(0, token.activeCount());
+        assertTrue(removed.containsAll(List.of("container-a", "container-b")));
+
+        // Registering after cancel immediately cleans up the late container.
+        token.register("container-late", null);
+        assertTrue(removed.contains("container-late"));
+        assertEquals(0, token.activeCount());
+    }
 }

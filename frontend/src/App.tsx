@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SessionProvider } from './context/SessionContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { ValidationRunProvider } from './context/ValidationRunContext';
 import { DashboardPage } from './pages/DashboardPage';
 import { ConnectRepositoryPage } from './pages/ConnectRepositoryPage';
 import { DiscoveryPage } from './pages/DiscoveryPage';
@@ -67,9 +68,11 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <SessionProvider>
-          <BrowserRouter>
-            <AppRoutes />
-          </BrowserRouter>
+          <ValidationRunProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </ValidationRunProvider>
         </SessionProvider>
       </ThemeProvider>
     </QueryClientProvider>

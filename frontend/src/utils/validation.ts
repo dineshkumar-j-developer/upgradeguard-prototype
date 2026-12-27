@@ -79,16 +79,32 @@ export const upgradeProposalSchema = z.object({
 
 export type UpgradeProposalFormValues = z.infer<typeof upgradeProposalSchema>;
 
-export const validationSchema = z.object({
-  goal: z.enum(['validate', 'compile', 'test', 'verify']),
-  timeoutSeconds: z.coerce
-    .number()
-    .int('Timeout must be a whole number of seconds')
-    .min(5, 'Timeout must be at least 5 seconds')
-    .max(600, 'Timeout cannot exceed 600 seconds'),
-  simulateWhenUnavailable: z.boolean(),
-  networkIsolated: z.boolean(),
-});
+export const validationSchema = z
+  .object({
+    goal: z.enum(['validate', 'compile', 'test', 'verify']),
+    unlimitedTimeout: z.boolean(),
+    timeoutSeconds: z.preprocess(
+      (value) => (value === '' || value === null || value === undefined ? undefined : value),
+      z.coerce
+        .number()
+        .int('Timeout must be a whole number of seconds')
+        .min(1, 'Timeout must be a positive integer (at least 1 second)')
+        .optional(),
+    ),
+    simulateWhenUnavailable: z.boolean(),
+    networkIsolated: z.boolean(),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.unlimitedTimeout) {
+      if (data.timeoutSeconds === undefined || Number.isNaN(data.timeoutSeconds)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['timeoutSeconds'],
+          message: 'Enter a positive integer timeout in seconds or select Unlimited',
+        });
+      }
+    }
+  });
 
 export type ValidationFormValues = z.infer<typeof validationSchema>;
 

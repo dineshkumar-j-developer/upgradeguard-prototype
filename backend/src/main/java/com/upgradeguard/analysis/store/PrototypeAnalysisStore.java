@@ -3,15 +3,20 @@ package com.upgradeguard.analysis.store;
 import com.upgradeguard.analysis.dto.ProjectDiscoveryResponse;
 import com.upgradeguard.analysis.dto.UpgradeAnalysisResponse;
 import com.upgradeguard.analysis.dto.ValidationResponse;
+import com.upgradeguard.analysis.dto.ValidationRunDto;
 import com.upgradeguard.dependency.discovery.BuildContextGenerationResult;
 import com.upgradeguard.dependency.discovery.BuildFileContent;
 import com.upgradeguard.dependency.discovery.MavenProfileDefinition;
 import com.upgradeguard.dependency.graph.ContextDependencyGraphResult;
 import com.upgradeguard.dependency.upgrade.UpgradeAnalysisResult;
+import com.upgradeguard.dependency.validation.RepresentativeValidationResult;
+import com.upgradeguard.dependency.validation.ValidationCancellationToken;
+import com.upgradeguard.dependency.validation.ValidationRunStatus;
 import com.upgradeguard.github.dto.RepositorySnapshot;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,6 +34,8 @@ public class PrototypeAnalysisStore {
 
     private final Map<String, ProjectAnalysisRecord> projects = new ConcurrentHashMap<>();
     private final Map<String, UpgradeAnalysisRecord> analyses = new ConcurrentHashMap<>();
+    private final Map<String, ValidationRunRecord> validationRuns = new ConcurrentHashMap<>();
+    private final Map<String, String> latestValidationRunByAnalysis = new ConcurrentHashMap<>();
 
     public void saveProject(ProjectAnalysisRecord record) {
         projects.put(record.projectId(), record);
@@ -44,6 +51,30 @@ public class PrototypeAnalysisStore {
 
     public Optional<UpgradeAnalysisRecord> findAnalysis(String analysisId) {
         return Optional.ofNullable(analyses.get(analysisId));
+    }
+
+    public void saveValidationRun(ValidationRunRecord record) {
+        validationRuns.put(record.runId(), record);
+        latestValidationRunByAnalysis.put(record.analysisId(), record.runId());
+    }
+
+    public Optional<ValidationRunRecord> findValidationRun(String runId) {
+        return Optional.ofNullable(validationRuns.get(runId));
+    }
+
+    public Optional<ValidationRunRecord> findLatestValidationRun(String analysisId) {
+        String runId = latestValidationRunByAnalysis.get(analysisId);
+        return runId == null ? Optional.empty() : findValidationRun(runId);
+    }
+
+    public List<ValidationRunRecord> findActiveValidationRuns() {
+        List<ValidationRunRecord> active = new ArrayList<>();
+        for (ValidationRunRecord record : validationRuns.values()) {
+            if (record.status().isActive()) {
+                active.add(record);
+            }
+        }
+        return List.copyOf(active);
     }
 
     public static final class ProjectAnalysisRecord {
@@ -154,6 +185,159 @@ public class PrototypeAnalysisStore {
 
         public void setValidationResponse(ValidationResponse validationResponse) {
             this.validationResponse = validationResponse;
+        }
+    }
+
+    public static final class ValidationRunRecord {
+        private final String runId;
+        private final String analysisId;
+        private final String projectId;
+        private final String repositoryUrl;
+        private final String goal;
+        private final Integer timeoutSeconds;
+        private final boolean unlimitedTimeout;
+        private final Instant startedAt;
+        private final int totalRepresentatives;
+        private final ValidationCancellationToken cancellationToken;
+        private final List<RepresentativeValidationResult> partialResults = new ArrayList<>();
+
+        private volatile ValidationRunStatus status;
+        private volatile String currentContextId;
+        private volatile Instant finishedAt;
+        private volatile boolean cancellationRequested;
+        private volatile String message;
+        private volatile ValidationRunDto latestDto;
+
+        public ValidationRunRecord(
+                String runId,
+                String analysisId,
+                String projectId,
+                String repositoryUrl,
+                String goal,
+                Integer timeoutSeconds,
+                boolean unlimitedTimeout,
+                Instant startedAt,
+                int totalRepresentatives,
+                ValidationCancellationToken cancellationToken
+        ) {
+            this.runId = runId;
+            this.analysisId = analysisId;
+            this.projectId = projectId;
+            this.repositoryUrl = repositoryUrl;
+            this.goal = goal;
+            this.timeoutSeconds = timeoutSeconds;
+            this.unlimitedTimeout = unlimitedTimeout;
+            this.startedAt = startedAt;
+            this.totalRepresentatives = totalRepresentatives;
+            this.cancellationToken = cancellationToken;
+            this.status = ValidationRunStatus.QUEUED;
+            this.message = "Validation run queued.";
+        }
+
+        public String repositoryUrl() {
+            return repositoryUrl;
+        }
+
+        public synchronized String currentContextId() {
+            return currentContextId;
+        }
+
+        public synchronized void setCurrentContextId(String currentContextId) {
+            this.currentContextId = currentContextId;
+        }
+
+        public String runId() {
+            return runId;
+        }
+
+        public String analysisId() {
+            return analysisId;
+        }
+
+        public String projectId() {
+            return projectId;
+        }
+
+        public String goal() {
+            return goal;
+        }
+
+        public Integer timeoutSeconds() {
+            return timeoutSeconds;
+        }
+
+        public boolean unlimitedTimeout() {
+            return unlimitedTimeout;
+        }
+
+        public Instant startedAt() {
+            return startedAt;
+        }
+
+        public int totalRepresentatives() {
+            return totalRepresentatives;
+        }
+
+        public ValidationCancellationToken cancellationToken() {
+            return cancellationToken;
+        }
+
+        public synchronized ValidationRunStatus status() {
+            return status;
+        }
+
+        public synchronized void markRunning() {
+            if (status == ValidationRunStatus.QUEUED) {
+                status = ValidationRunStatus.RUNNING;
+                message = "Validation in progress.";
+            }
+        }
+
+        public synchronized boolean requestCancellation() {
+            if (status.isTerminal()) {
+                return false;
+            }
+            cancellationRequested = true;
+            if (status != ValidationRunStatus.CANCELLATION_REQUESTED) {
+                status = ValidationRunStatus.CANCELLATION_REQUESTED;
+                message = "Cancellation requested. Stopping active containers and pending contexts.";
+            }
+            return true;
+        }
+
+        public synchronized boolean isCancellationRequested() {
+            return cancellationRequested || cancellationToken.isCancelled();
+        }
+
+        public synchronized void appendPartialResult(RepresentativeValidationResult result) {
+            partialResults.add(result);
+        }
+
+        public synchronized List<RepresentativeValidationResult> snapshotPartialResults() {
+            return List.copyOf(partialResults);
+        }
+
+        public synchronized void finish(ValidationRunStatus finalStatus, Instant finishedAt, String message, ValidationRunDto dto) {
+            this.status = finalStatus;
+            this.finishedAt = finishedAt;
+            this.message = message;
+            this.latestDto = dto;
+        }
+
+        public synchronized Instant finishedAt() {
+            return finishedAt;
+        }
+
+        public synchronized String message() {
+            return message;
+        }
+
+        public synchronized ValidationRunDto latestDto() {
+            return latestDto;
+        }
+
+        public synchronized void setLatestDto(ValidationRunDto dto) {
+            this.latestDto = dto;
         }
     }
 }

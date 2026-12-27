@@ -15,6 +15,7 @@ import com.upgradeguard.analysis.dto.UpgradeAnalysisResponse;
 import com.upgradeguard.analysis.dto.UpgradeProposalRequest;
 import com.upgradeguard.analysis.dto.ValidationRequest;
 import com.upgradeguard.analysis.dto.ValidationResponse;
+import com.upgradeguard.analysis.dto.ValidationRunDto;
 import com.upgradeguard.analysis.service.PrototypeAnalysisService;
 import com.upgradeguard.common.response.ApiResponse;
 import jakarta.validation.Valid;
@@ -31,6 +32,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.util.List;
 
 /**
  * REST endpoints exposing the UpgradeGuard discovery, build-context generation,
@@ -168,6 +170,65 @@ public class AnalysisController {
         return ResponseEntity.ok(ApiResponse.ok(
                 "Representative-context validation completed.",
                 response
+        ));
+    }
+
+    @PostMapping("/analysis/{analysisId}/validation/runs")
+    public ResponseEntity<ApiResponse<ValidationRunDto>> startValidationRun(
+            @PathVariable String analysisId,
+            @Valid @RequestBody(required = false) ValidationRequest request
+    ) {
+        ValidationRunDto run = analysisService.startValidationRun(analysisId, request);
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .body(ApiResponse.ok(
+                        "Validation run started.",
+                        run
+                ));
+    }
+
+    @GetMapping("/analysis/{analysisId}/validation/runs/latest")
+    public ResponseEntity<ApiResponse<ValidationRunDto>> getLatestValidationRun(
+            @PathVariable String analysisId
+    ) {
+        ValidationRunDto run = analysisService.getLatestValidationRun(analysisId).orElse(null);
+        return ResponseEntity.ok(ApiResponse.ok(
+                run == null ? "No validation run started yet." : "Latest validation run retrieved.",
+                run
+        ));
+    }
+
+    @GetMapping("/analysis/{analysisId}/validation/runs/{runId}")
+    public ResponseEntity<ApiResponse<ValidationRunDto>> getValidationRun(
+            @PathVariable String analysisId,
+            @PathVariable String runId
+    ) {
+        ValidationRunDto run = analysisService.getValidationRun(analysisId, runId);
+        return ResponseEntity.ok(ApiResponse.ok(
+                "Validation run retrieved.",
+                run
+        ));
+    }
+
+    @PostMapping("/analysis/{analysisId}/validation/runs/{runId}/cancel")
+    public ResponseEntity<ApiResponse<ValidationRunDto>> cancelValidationRun(
+            @PathVariable String analysisId,
+            @PathVariable String runId
+    ) {
+        ValidationRunDto run = analysisService.cancelValidationRun(analysisId, runId);
+        return ResponseEntity.ok(ApiResponse.ok(
+                run.cancellationRequested()
+                        ? "Validation cancellation requested."
+                        : "Validation run is already finished.",
+                run
+        ));
+    }
+
+    @GetMapping("/validation/runs/active")
+    public ResponseEntity<ApiResponse<List<ValidationRunDto>>> getActiveValidationRuns() {
+        List<ValidationRunDto> activeRuns = analysisService.getActiveValidationRuns();
+        return ResponseEntity.ok(ApiResponse.ok(
+                "Active validation runs retrieved.",
+                activeRuns
         ));
     }
 
