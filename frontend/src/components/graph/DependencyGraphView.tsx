@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-import { useEffect, useMemo, useState } from 'react';
-=======
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
->>>>>>> 7e313332eec4c1662468507dbd871627f2fd948f
 import {
   Background,
   Controls,
@@ -15,11 +11,6 @@ import {
   type NodeProps,
   type ReactFlowInstance,
 } from '@xyflow/react';
-<<<<<<< HEAD
-import { Table, Network, AlertTriangle, X } from 'lucide-react';
-import type { DependencyNodeInfo, ModuleDependencyGraph } from '../../types/api';
-import { buildFlowGraph, type GraphNodeData, type NodeChangeStatus } from './graphLayout';
-=======
 import {
   AlertTriangle,
   Crosshair,
@@ -34,13 +25,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { ModuleDependencyGraph } from '../../types/api';
+import type { DependencyNodeInfo, ModuleDependencyGraph } from '../../types/api';
 import {
   buildFlowGraph,
   type GraphNodeData,
   type NodeChangeStatus,
 } from './graphLayout';
->>>>>>> 7e313332eec4c1662468507dbd871627f2fd948f
 import { cn } from '../../utils/cn';
 import { Badge } from '../ui/Badge';
 import { EmptyState } from '../ui/Feedback';
@@ -193,9 +183,10 @@ export function DependencyGraphView({
 
   const [view, setView] = useState<'graph' | 'table'>(defaultView);
   const [tableFilter, setTableFilter] = useState('');
-<<<<<<< HEAD
   const [page, setPage] = useState(1);
+  const [graphSearch, setGraphSearch] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const PAGE_SIZE = 25;
 
   useEffect(() => {
@@ -206,11 +197,6 @@ export function DependencyGraphView({
     () => (selectedNodeId ? graph.nodes.find((n) => n.nodeId === selectedNodeId) : undefined),
     [graph.nodes, selectedNodeId],
   );
-=======
-  const [graphSearch, setGraphSearch] = useState('');
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
->>>>>>> 7e313332eec4c1662468507dbd871627f2fd948f
 
   const layout = useMemo(
     () => buildFlowGraph(graph, { addedKeys, removedKeys, modifiedKeys, conflictKeys }),
@@ -428,8 +414,8 @@ export function DependencyGraphView({
   }, [graph.nodes, tableFilter]);
 
   const paginatedNodes = useMemo(
-    () => filteredNodes.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
-    [filteredNodes, page],
+    () => filteredTableNodes.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    [filteredTableNodes, page],
   );
 
   if (graph.nodes.length === 0) {
@@ -623,7 +609,6 @@ export function DependencyGraphView({
               nodesDraggable={false}
               nodesConnectable={false}
               elementsSelectable
-              onNodeClick={(_event, node) => setSelectedNodeId(node.id)}
             >
               <Background gap={22} size={1} />
               <Controls showInteractive={false} />
@@ -631,29 +616,43 @@ export function DependencyGraphView({
             </ReactFlow>
           </div>
 
-<<<<<<< HEAD
+          {/* Selected Node Inspector */}
           {selectedNode && (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/30">
+            <div
+              role="region"
+              aria-label="Selected dependency details"
+              className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/30"
+            >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {selectedNode.groupId}:{selectedNode.artifactId}:{selectedNode.version ?? 'unversioned'}
-                  </p>
-                  <p className="mt-0.5 text-slate-600 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {selectedNode.groupId}:{selectedNode.artifactId}:{selectedNode.version ?? 'unversioned'}
+                    </p>
+                    <Badge variant="info">
+                      {selectedNode.direct ? 'Direct' : 'Transitive'}
+                    </Badge>
+                    {selectedNode.managedVersion && <Badge variant="purple">Managed</Badge>}
+                    {!selectedNode.resolved && <Badge variant="danger">Unresolved</Badge>}
+                  </div>
+                  <p className="mt-1 text-slate-600 dark:text-slate-400">
                     Scope: <span className="font-mono">{selectedNode.scope}</span> • Type:{' '}
-                    <span className="font-mono">{selectedNode.type}</span> • Depth: {selectedNode.minDepth} •{' '}
-                    {selectedNode.direct ? 'Direct' : 'Transitive'}
-                    {selectedNode.managedVersion ? ' • Managed' : ''}
-                    {!selectedNode.resolved ? ' • Unresolved' : ''}
+                    <span className="font-mono">{selectedNode.type}</span> • Depth: {selectedNode.minDepth}
+                    {selectionContext && (
+                      <>
+                        {' '}• {selectionContext.incomingCount} incoming • {selectionContext.outgoingCount} outgoing
+                      </>
+                    )}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedNodeId(null)}
-                  aria-label="Close node details"
-                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  aria-label="Clear selected dependency"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-4 w-4" aria-hidden="true" />
+                  <span>Clear</span>
                 </button>
               </div>
               {selectedNode.resolutionError && (
@@ -674,42 +673,7 @@ export function DependencyGraphView({
             </div>
           )}
 
-=======
-          {/* Selected Node Inspector */}
-          {selectionContext?.selectedNode && (
-            <div
-              role="region"
-              aria-label="Selected dependency details"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs dark:border-indigo-900 dark:bg-indigo-950/40"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-indigo-950 dark:text-indigo-100">Selected:</span>
-                <code className="font-mono font-semibold text-indigo-900 dark:text-indigo-200">
-                  {selectionContext.selectedNode.data.fullCoordinate}
-                </code>
-                <Badge variant="info">
-                  {selectionContext.selectedNode.data.direct ? 'Direct' : 'Transitive'}
-                </Badge>
-                <Badge variant="neutral">scope: {selectionContext.selectedNode.data.scope}</Badge>
-                <Badge variant="neutral">depth: {selectionContext.selectedNode.data.depth}</Badge>
-                <span className="text-slate-600 dark:text-slate-300">
-                  {selectionContext.incomingCount} incoming • {selectionContext.outgoingCount} outgoing
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedNodeId(null)}
-                aria-label="Clear selected dependency"
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-slate-600 hover:bg-indigo-100 dark:text-slate-300 dark:hover:bg-indigo-900/60"
-              >
-                <X className="h-3.5 w-3.5" />
-                Clear
-              </button>
-            </div>
-          )}
-
           {/* Legend */}
->>>>>>> 7e313332eec4c1662468507dbd871627f2fd948f
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400">
             <LegendSwatch className="border-indigo-600 bg-indigo-50" label="Root module" />
             <LegendSwatch className="border-slate-400 border-l-4 border-l-indigo-500 bg-white" label="Direct" />
@@ -747,11 +711,7 @@ export function DependencyGraphView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white dark:divide-slate-800 dark:bg-slate-950/60">
-<<<<<<< HEAD
                 {paginatedNodes.map((node) => (
-=======
-                {filteredTableNodes.map((node) => (
->>>>>>> 7e313332eec4c1662468507dbd871627f2fd948f
                   <tr key={node.nodeId} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
                     <td className="px-3 py-2 font-mono text-xs text-slate-900 dark:text-slate-100">
                       {node.groupId}:{node.artifactId}
@@ -784,7 +744,7 @@ export function DependencyGraphView({
           <Pagination
             page={page}
             pageSize={PAGE_SIZE}
-            totalItems={filteredNodes.length}
+            totalItems={filteredTableNodes.length}
             onPageChange={setPage}
           />
         </div>

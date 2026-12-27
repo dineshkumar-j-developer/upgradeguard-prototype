@@ -116,6 +116,35 @@ describe('DependencyGraphView & buildFlowGraph', () => {
     expect(screen.getByText(/Graph canvas displays the first 120 of 145 nodes/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /table/i }));
+
+    expect(screen.getByText('Showing 1–25 of 145')).toBeInTheDocument();
+    expect(screen.getByText('1 / 6')).toBeInTheDocument();
+    expect(screen.getByText('com.example:root')).toBeInTheDocument();
+    expect(screen.queryByText('com.example:dep-144')).not.toBeInTheDocument();
+
+    const nextPageButton = screen.getByRole('button', { name: 'Next page' });
+    const prevPageButton = screen.getByRole('button', { name: 'Previous page' });
+    expect(prevPageButton).toBeDisabled();
+
+    // Advance to page 2 and confirm pagination exposes the next slice of nodes
+    await user.click(nextPageButton);
+    expect(screen.getByText('Showing 26–50 of 145')).toBeInTheDocument();
+    expect(screen.getByText('2 / 6')).toBeInTheDocument();
+    expect(screen.getByText('com.example:dep-25')).toBeInTheDocument();
+
+    // Navigate through to the last page (page 6)
+    for (let i = 0; i < 4; i++) {
+      await user.click(nextPageButton);
+    }
+
+    expect(screen.getByText('Showing 126–145 of 145')).toBeInTheDocument();
+    expect(screen.getByText('6 / 6')).toBeInTheDocument();
+    expect(nextPageButton).toBeDisabled();
     expect(await screen.findByText('com.example:dep-144')).toBeInTheDocument();
+
+    // Confirm navigating back works while preserving total item count
+    await user.click(prevPageButton);
+    expect(screen.getByText('Showing 101–125 of 145')).toBeInTheDocument();
+    expect(screen.getByText('5 / 6')).toBeInTheDocument();
   });
 });
