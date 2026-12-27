@@ -527,7 +527,7 @@ export function ComparisonPage() {
                         removedKeys={removedKeys}
                         modifiedKeys={modifiedKeys}
                         conflictKeys={conflictKeys}
-                        heightClass="h-[380px]"
+                        heightClass="h-[440px]"
                       />
                     ))
                   ) : (
@@ -553,7 +553,7 @@ export function ComparisonPage() {
                         addedKeys={addedKeys}
                         modifiedKeys={modifiedKeys}
                         conflictKeys={conflictKeys}
-                        heightClass="h-[380px]"
+                        heightClass="h-[440px]"
                       />
                     ))
                   ) : (
