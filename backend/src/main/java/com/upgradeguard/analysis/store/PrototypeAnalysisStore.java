@@ -10,13 +10,17 @@ import com.upgradeguard.dependency.discovery.MavenProfileDefinition;
 import com.upgradeguard.dependency.graph.ContextDependencyGraphResult;
 import com.upgradeguard.dependency.upgrade.UpgradeAnalysisResult;
 import com.upgradeguard.dependency.validation.RepresentativeValidationResult;
+import com.upgradeguard.dependency.validation.StageTransition;
 import com.upgradeguard.dependency.validation.ValidationCancellationToken;
+import com.upgradeguard.dependency.validation.ValidationExecutionStage;
 import com.upgradeguard.dependency.validation.ValidationRunStatus;
 import com.upgradeguard.github.dto.RepositorySnapshot;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -200,9 +204,14 @@ public class PrototypeAnalysisStore {
         private final int totalRepresentatives;
         private final ValidationCancellationToken cancellationToken;
         private final List<RepresentativeValidationResult> partialResults = new ArrayList<>();
+        private final List<StageTransition> stageHistory = new ArrayList<>();
+        private final Deque<String> latestLogLines = new ArrayDeque<>();
+        private static final int MAX_LIVE_LOG_LINES = 30;
 
         private volatile ValidationRunStatus status;
+        private volatile ValidationExecutionStage stage;
         private volatile String currentContextId;
+        private volatile Instant lastActivityAt;
         private volatile Instant finishedAt;
         private volatile boolean cancellationRequested;
         private volatile String message;
@@ -228,10 +237,54 @@ public class PrototypeAnalysisStore {
             this.timeoutSeconds = timeoutSeconds;
             this.unlimitedTimeout = unlimitedTimeout;
             this.startedAt = startedAt;
+            this.lastActivityAt = startedAt;
             this.totalRepresentatives = totalRepresentatives;
             this.cancellationToken = cancellationToken;
             this.status = ValidationRunStatus.QUEUED;
+            this.stage = ValidationExecutionStage.QUEUED;
+            this.stageHistory.add(new StageTransition(ValidationExecutionStage.QUEUED, startedAt));
             this.message = "Validation run queued.";
+        }
+
+        public synchronized ValidationExecutionStage stage() {
+            return stage;
+        }
+
+        public synchronized void updateStage(ValidationExecutionStage newStage) {
+            if (newStage == null || newStage == this.stage) {
+                return;
+            }
+            Instant now = Instant.now();
+            this.stage = newStage;
+            this.lastActivityAt = now;
+            this.stageHistory.add(new StageTransition(newStage, now));
+        }
+
+        public synchronized void recordActivity() {
+            this.lastActivityAt = Instant.now();
+        }
+
+        public synchronized void appendLogLine(String line) {
+            if (line == null || line.isBlank()) {
+                return;
+            }
+            this.lastActivityAt = Instant.now();
+            if (latestLogLines.size() >= MAX_LIVE_LOG_LINES) {
+                latestLogLines.removeFirst();
+            }
+            latestLogLines.addLast(line);
+        }
+
+        public synchronized Instant lastActivityAt() {
+            return lastActivityAt;
+        }
+
+        public synchronized List<String> snapshotLatestLogLines() {
+            return List.copyOf(latestLogLines);
+        }
+
+        public synchronized List<StageTransition> snapshotStageHistory() {
+            return List.copyOf(stageHistory);
         }
 
         public String repositoryUrl() {

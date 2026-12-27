@@ -12,6 +12,7 @@ public record ValidationSummaryDto(
         int passedCount,
         int failedCount,
         int timedOutCount,
+        int resourceExhaustedCount,
         int cancelledCount,
         int errorCount,
         List<RepresentativeValidationResult> results
@@ -21,7 +22,8 @@ public record ValidationSummaryDto(
     }
 
     /**
-     * Backward-compatible constructor without {@code cancelledCount} and {@code errorCount}.
+     * Backward-compatible constructor without {@code resourceExhaustedCount},
+     * {@code cancelledCount}, and {@code errorCount}.
      */
     public ValidationSummaryDto(
             int totalRepresentatives,
@@ -43,6 +45,37 @@ public record ValidationSummaryDto(
                 timedOutCount,
                 0,
                 0,
+                0,
+                results
+        );
+    }
+
+    /**
+     * Backward-compatible constructor without {@code resourceExhaustedCount}.
+     */
+    public ValidationSummaryDto(
+            int totalRepresentatives,
+            int actualCount,
+            int simulatedCount,
+            int notPerformedCount,
+            int passedCount,
+            int failedCount,
+            int timedOutCount,
+            int cancelledCount,
+            int errorCount,
+            List<RepresentativeValidationResult> results
+    ) {
+        this(
+                totalRepresentatives,
+                actualCount,
+                simulatedCount,
+                notPerformedCount,
+                passedCount,
+                failedCount,
+                timedOutCount,
+                0,
+                cancelledCount,
+                errorCount,
                 results
         );
     }

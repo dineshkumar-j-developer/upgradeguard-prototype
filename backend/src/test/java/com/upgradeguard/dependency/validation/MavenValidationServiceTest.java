@@ -722,4 +722,264 @@ class MavenValidationServiceTest {
         assertTrue(removed.contains("container-late"));
         assertEquals(0, token.activeCount());
     }
+
+    @Test
+    void shouldPreserveHeadAndTailWhenMavenLogExceedsBufferAndEmitLiveLines() throws Exception {
+        String header = "[INFO] Scanning for projects...\n";
+        String middle = "x".repeat(500) + "\n";
+        String footer = "[INFO] Tests run: 420, Failures: 0, Errors: 0\n[INFO] BUILD SUCCESS\n";
+        byte[] fullBytes = (header + middle + footer).getBytes(StandardCharsets.UTF_8);
+
+        List<String> observedLines = new ArrayList<>();
+        int[] activityCount = {0};
+
+        DockerCommandExecutor.ExecutionListener listener = new DockerCommandExecutor.ExecutionListener() {
+            @Override
+            public void onLogLine(String line) {
+                observedLines.add(line);
+            }
+
+            @Override
+            public void onActivity() {
+                activityCount[0]++;
+            }
+        };
+
+        ProcessDockerCommandExecutor.StreamCollector collector =
+                new ProcessDockerCommandExecutor.StreamCollector(
+                        new ByteArrayInputStream(fullBytes),
+                        listener,
+                        40,
+                        120
+                );
+        collector.run();
+
+        String captured = collector.content();
+        assertTrue(captured.contains("[INFO] Scanning for projects..."));
+        assertTrue(captured.contains("[middle output truncated; showing head and tail]"));
+        assertTrue(captured.contains("[INFO] Tests run: 420, Failures: 0, Errors: 0"));
+        assertTrue(captured.contains("[INFO] BUILD SUCCESS"));
+        assertTrue(activityCount[0] > 0);
+        assertTrue(observedLines.contains("[INFO] BUILD SUCCESS"));
+    }
+
+    @Test
+    void shouldDetectMavenExecutionStagesAndEmitStageTransitions() throws Exception {
+        assertEquals(
+                ValidationExecutionStage.DEPENDENCY_RESOLUTION,
+                MavenStageDetector.detectFromLine("Downloading from central: https://repo.maven.apache.org/...", ValidationExecutionStage.DOCKER_STARTING)
+        );
+        assertEquals(
+                ValidationExecutionStage.COMPILING,
+                MavenStageDetector.detectFromLine("[INFO] Compiling 264 source files with javac", ValidationExecutionStage.DEPENDENCY_RESOLUTION)
+        );
+        assertEquals(
+                ValidationExecutionStage.RUNNING_TESTS,
+                MavenStageDetector.detectFromLine("[INFO] Running org.apache.commons.lang3.StringUtilsTest", ValidationExecutionStage.COMPILING)
+        );
+
+        Path projectDir = createCompleteLocalProject("repo-stages");
+        List<ValidationExecutionStage> stages = new ArrayList<>();
+        DockerCommandExecutor executor = new DockerCommandExecutor() {
+            @Override
+            public boolean isDockerAvailable() {
+                return true;
+            }
+
+            @Override
+            public DockerExecutionOutput run(
+                    String containerName,
+                    List<String> dockerArgs,
+                    Integer timeoutSeconds,
+                    ValidationCancellationToken token,
+                    ExecutionListener listener
+            ) {
+                if (listener != null) {
+                    listener.onLogLine("[INFO] Compiling 10 source files");
+                    listener.onLogLine("[INFO] BUILD SUCCESS");
+                }
+                return new DockerExecutionOutput(0, false, false, "[INFO] BUILD SUCCESS", "");
+            }
+        };
+
+        MavenValidationService service = new MavenValidationService(
+                executor, upgradeApplier, true, true, "1024m", "1.0"
+        );
+        List<RepresentativeValidationResult> results = service.validateRepresentatives(
+                sampleBuildFiles(),
+                List.of(ctx("ctx-1", Set.of(), Map.of(), projectDir)),
+                sampleProposal(),
+                new ContextReductionResult(
+                        1, 1, 1, 1, 0, 0.0,
+                        List.of(new ContextGroup("group-1", "hash-1", "ctx-1", "DETERMINISTIC_FIRST_CONTEXT_ID",
+                                List.of("ctx-1"), 1, ResolutionStatus.SUCCESS, ResolutionStatus.SUCCESS,
+                                new ImpactSignaturePayload(ResolutionStatus.SUCCESS, ResolutionStatus.SUCCESS, false,
+                                        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of()),
+                                "scope")),
+                        List.of()
+                ),
+                List.of(),
+                ValidationPolicy.defaultPolicy(),
+                null,
+                null,
+                new ValidationCancellationToken(),
+                null,
+                stages::add,
+                null,
+                null
+        );
+
+        assertEquals(ValidationBuildOutcome.SUCCESS, results.get(0).buildOutcome());
+        assertEquals(
+                List.of(
+                        ValidationExecutionStage.PREPARING,
+                        ValidationExecutionStage.SOURCE_PREPARATION,
+                        ValidationExecutionStage.DOCKER_STARTING,
+                        ValidationExecutionStage.COLLECTING_RESULTS,
+                        ValidationExecutionStage.COMPLETED
+                ),
+                stages
+        );
+    }
+
+    @Test
+    void shouldClassifyResourceExhaustionSeparatelyFromBuildFailures() {
+        assertTrue(MavenValidationService.isResourceExhaustion(137, "", ""));
+        assertTrue(MavenValidationService.isResourceExhaustion(1, "Caused by: java.lang.OutOfMemoryError: Java heap space", ""));
+        assertTrue(MavenValidationService.isResourceExhaustion(1, "", "GC overhead limit exceeded"));
+        assertTrue(MavenValidationService.isResourceExhaustion(1, "java.lang.OutOfMemoryError: Metaspace", ""));
+        assertTrue(MavenValidationService.isResourceExhaustion(1, "", "unable to create native thread"));
+        assertTrue(MavenValidationService.isResourceExhaustion(1, "", "Cannot allocate memory"));
+
+        // Ordinary failures and unrelated Surefire messages must NOT be classified as OOM.
+        assertFalse(MavenValidationService.isResourceExhaustion(1, "COMPILATION ERROR: incompatible types", ""));
+        assertFalse(MavenValidationService.isResourceExhaustion(1, "Tests run: 10, Failures: 1, Errors: 0", ""));
+        assertFalse(MavenValidationService.isResourceExhaustion(1,
+                "Surefire is going to kill self fork JVM. Maven did not acknowledge the end of the fork (BYE_ACK) within 30 seconds.",
+                ""));
+    }
+
+    @Test
+    void shouldEnforceBoundedMemoryLimitsAndPassHeapFlagsToDockerAndMaven() throws Exception {
+        ValidationPolicy defaults = ValidationPolicy.defaultPolicy();
+        assertEquals("3072m", defaults.memoryLimit());
+        assertEquals("2.0", defaults.cpuLimit());
+        assertEquals(1024, defaults.mavenHeapMb());
+        assertEquals(1024, defaults.surefireForkHeapMb());
+
+        // Reject container limits below 256m or heap sums exceeding the container limit.
+        assertThrows(IllegalArgumentException.class,
+                () -> new ValidationPolicy(true, true, false, ValidationGoal.TEST, 600, "128m", "1.0", true, 128, 128));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ValidationPolicy(true, true, false, ValidationGoal.TEST, 600, "2048m", "2.0", true, 1200, 1200));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ValidationPolicy(true, true, false, ValidationGoal.TEST, 600, "2048m", "2.0", true, 64, 512));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ValidationPolicy(true, true, false, ValidationGoal.TEST, 600, "2048m", "2.0", true, 512, 64));
+
+        Path projectDir = createCompleteLocalProject("repo-memory-flags");
+        List<String> capturedArgs = new ArrayList<>();
+        DockerCommandExecutor executor = new DockerCommandExecutor() {
+            @Override
+            public boolean isDockerAvailable() {
+                return true;
+            }
+
+            @Override
+            public DockerExecutionOutput run(
+                    String containerName,
+                    List<String> dockerArgs,
+                    Integer timeoutSeconds,
+                    ValidationCancellationToken token,
+                    ExecutionListener listener
+            ) {
+                capturedArgs.addAll(dockerArgs);
+                return new DockerExecutionOutput(0, false, false, "BUILD SUCCESS", "");
+            }
+        };
+
+        MavenValidationService service = new MavenValidationService(
+                executor, upgradeApplier, true, true, "3072m", "2.0"
+        );
+        ValidationPolicy customPolicy = service.buildPolicy(
+                ValidationGoal.TEST, 600, false, false, true, "4096m", "2.0", 1536, 1536
+        );
+        List<RepresentativeValidationResult> results = service.validateRepresentatives(
+                sampleBuildFiles(),
+                List.of(ctx("ctx-1", Set.of(), Map.of(), projectDir)),
+                sampleProposal(),
+                new ContextReductionResult(
+                        1, 1, 1, 1, 0, 0.0,
+                        List.of(new ContextGroup("group-1", "hash-1", "ctx-1", "DETERMINISTIC_FIRST_CONTEXT_ID",
+                                List.of("ctx-1"), 1, ResolutionStatus.SUCCESS, ResolutionStatus.SUCCESS,
+                                new ImpactSignaturePayload(ResolutionStatus.SUCCESS, ResolutionStatus.SUCCESS, false,
+                                        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of()),
+                                "scope")),
+                        List.of()
+                ),
+                List.of(),
+                customPolicy
+        );
+
+        assertEquals(ValidationBuildOutcome.SUCCESS, results.get(0).buildOutcome());
+        assertTrue(capturedArgs.contains("--memory=4096m"));
+        assertTrue(capturedArgs.contains("--cpus=2.0"));
+        assertTrue(capturedArgs.contains("/root/.m2:rw,nosuid,size=1024m"));
+        assertTrue(capturedArgs.contains("MAVEN_OPTS=-Xmx1536m"));
+        assertTrue(capturedArgs.contains("-DargLine=-Xmx1536m"));
+    }
+
+    @Test
+    void shouldReportResourceExhaustedOutcomeWhenContainerHitsOutOfMemory() throws Exception {
+        Path projectDir = createCompleteLocalProject("repo-oom");
+        DockerCommandExecutor executor = new DockerCommandExecutor() {
+            @Override
+            public boolean isDockerAvailable() {
+                return true;
+            }
+
+            @Override
+            public DockerExecutionOutput run(
+                    String containerName,
+                    List<String> dockerArgs,
+                    Integer timeoutSeconds,
+                    ValidationCancellationToken token,
+                    ExecutionListener listener
+            ) {
+                return new DockerExecutionOutput(
+                        1,
+                        false,
+                        false,
+                        "Surefire is going to kill self fork JVM. Maven did not acknowledge the end of the fork (BYE_ACK) within 30 seconds.\nJava heap space",
+                        ""
+                );
+            }
+        };
+
+        MavenValidationService service = new MavenValidationService(
+                executor, upgradeApplier, true, true, "3072m", "2.0"
+        );
+        List<RepresentativeValidationResult> results = service.validateRepresentatives(
+                sampleBuildFiles(),
+                List.of(ctx("ctx-1", Set.of(), Map.of(), projectDir)),
+                sampleProposal(),
+                new ContextReductionResult(
+                        1, 1, 1, 1, 0, 0.0,
+                        List.of(new ContextGroup("group-1", "hash-1", "ctx-1", "DETERMINISTIC_FIRST_CONTEXT_ID",
+                                List.of("ctx-1"), 1, ResolutionStatus.SUCCESS, ResolutionStatus.SUCCESS,
+                                new ImpactSignaturePayload(ResolutionStatus.SUCCESS, ResolutionStatus.SUCCESS, false,
+                                        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of()),
+                                "scope")),
+                        List.of()
+                ),
+                List.of(),
+                ValidationPolicy.defaultPolicy()
+        );
+
+        assertEquals(ValidationStatus.ACTUAL, results.get(0).validationStatus());
+        assertEquals(ValidationBuildOutcome.RESOURCE_EXHAUSTED, results.get(0).buildOutcome());
+        assertTrue(results.get(0).reason().contains("resource exhaustion issue"));
+        assertTrue(results.get(0).reason().contains("MAVEN_OPTS=-Xmx1024m"));
+        assertTrue(results.get(0).reason().contains("surefire fork=-Xmx1024m"));
+    }
 }

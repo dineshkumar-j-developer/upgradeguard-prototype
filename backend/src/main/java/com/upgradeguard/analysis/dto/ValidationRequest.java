@@ -23,10 +23,19 @@ public record ValidationRequest(
         Boolean unlimitedTimeout,
 
         Boolean simulateWhenUnavailable,
-        Boolean networkIsolated
+        Boolean networkIsolated,
+
+        String memoryLimit,
+        String cpuLimit,
+
+        @Min(value = 128, message = "mavenHeapMb must be at least 128")
+        Integer mavenHeapMb,
+
+        @Min(value = 128, message = "surefireForkHeapMb must be at least 128")
+        Integer surefireForkHeapMb
 ) {
     /**
-     * Backward-compatible constructor without {@code unlimitedTimeout}.
+     * Backward-compatible constructor without {@code unlimitedTimeout} or memory overrides.
      */
     public ValidationRequest(
             String goal,
@@ -34,6 +43,19 @@ public record ValidationRequest(
             Boolean simulateWhenUnavailable,
             Boolean networkIsolated
     ) {
-        this(goal, timeoutSeconds, null, simulateWhenUnavailable, networkIsolated);
+        this(goal, timeoutSeconds, null, simulateWhenUnavailable, networkIsolated, null, null, null, null);
+    }
+
+    /**
+     * Backward-compatible constructor without memory overrides.
+     */
+    public ValidationRequest(
+            String goal,
+            Integer timeoutSeconds,
+            Boolean unlimitedTimeout,
+            Boolean simulateWhenUnavailable,
+            Boolean networkIsolated
+    ) {
+        this(goal, timeoutSeconds, unlimitedTimeout, simulateWhenUnavailable, networkIsolated, null, null, null, null);
     }
 }

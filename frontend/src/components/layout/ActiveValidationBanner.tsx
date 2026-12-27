@@ -48,6 +48,11 @@ export function ActiveValidationBanner() {
                   contexts completed
                 </span>
                 <ValidationRunStatusBadge status={isCancelRequested ? 'CANCELLATION_REQUESTED' : run.status} />
+                {run.stage && (
+                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800 dark:bg-indigo-900/70 dark:text-indigo-200">
+                    {run.stage}
+                  </span>
+                )}
                 <span className="font-mono text-[11px] text-indigo-800 dark:text-indigo-300">
                   {repoLabel}
                 </span>

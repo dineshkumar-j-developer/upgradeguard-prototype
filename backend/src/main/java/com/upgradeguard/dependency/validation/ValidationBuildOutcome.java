@@ -7,6 +7,7 @@ public enum ValidationBuildOutcome {
     SUCCESS,
     FAILURE,
     TIMEOUT,
+    RESOURCE_EXHAUSTED,
     ERROR,
     CANCELLED,
     NOT_APPLICABLE

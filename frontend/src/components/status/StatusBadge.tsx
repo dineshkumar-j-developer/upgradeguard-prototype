@@ -48,6 +48,7 @@ export function BuildOutcomeBadge({ outcome }: { outcome: ValidationBuildOutcome
     SUCCESS: 'success',
     FAILURE: 'danger',
     TIMEOUT: 'warning',
+    RESOURCE_EXHAUSTED: 'warning',
     ERROR: 'danger',
     CANCELLED: 'warning',
     NOT_APPLICABLE: 'neutral',

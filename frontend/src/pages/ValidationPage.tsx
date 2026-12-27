@@ -293,11 +293,29 @@ export function ValidationPage() {
                     <ValidationRunStatusBadge
                       status={isCancellationRequested ? 'CANCELLATION_REQUESTED' : activeRun.status}
                     />
+                    {activeRun.stage && (
+                      <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-900 dark:bg-indigo-900/60 dark:text-indigo-100">
+                        Stage: {activeRun.stage}
+                      </span>
+                    )}
+                    {activeRun.currentContextId && (
+                      <span>• Context: {activeRun.currentContextId}</span>
+                    )}
                     <span>Goal: {activeRun.goal}</span>
                     <span>
                       • Timeout: {activeRun.unlimitedTimeout ? 'Unlimited' : `${activeRun.timeoutSeconds}s`}
                     </span>
                     <span>• Elapsed: {elapsedSeconds}s</span>
+                    {activeRun.lastActivityAt && (
+                      <span>
+                        • Last activity:{' '}
+                        {Math.max(
+                          0,
+                          Math.floor((Date.now() - new Date(activeRun.lastActivityAt).getTime()) / 1000),
+                        )}
+                        s ago
+                      </span>
+                    )}
                     <span>
                       • Completed: {activeRun.completedRepresentatives}/{activeRun.totalRepresentatives}
                     </span>
@@ -343,6 +361,16 @@ export function ValidationPage() {
                 </div>
               }
             />
+            {activeRun.latestLogLines && activeRun.latestLogLines.length > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-slate-950 p-3 dark:border-slate-800">
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Latest Maven Output (live tail)
+                </p>
+                <pre className="max-h-48 overflow-auto font-mono text-[11px] text-slate-100">
+                  {activeRun.latestLogLines.join('\n')}
+                </pre>
+              </div>
+            )}
           </div>
         )}
 

@@ -73,8 +73,8 @@ public class MavenValidationService {
             MavenUpgradeApplier upgradeApplier,
             @Value("${upgradeguard.validation.enabled:true}") boolean defaultEnabled,
             @Value("${upgradeguard.validation.docker-enabled:true}") boolean defaultDockerEnabled,
-            @Value("${upgradeguard.validation.memory-limit:1024m}") String defaultMemoryLimit,
-            @Value("${upgradeguard.validation.cpu-limit:1.0}") String defaultCpuLimit
+            @Value("${upgradeguard.validation.memory-limit:3072m}") String defaultMemoryLimit,
+            @Value("${upgradeguard.validation.cpu-limit:2.0}") String defaultCpuLimit
     ) {
         this.dockerExecutor = Objects.requireNonNull(dockerExecutor);
         this.upgradeApplier = Objects.requireNonNull(upgradeApplier);
@@ -104,6 +104,30 @@ public class MavenValidationService {
             Boolean simulateWhenUnavailable,
             Boolean networkIsolated
     ) {
+        return buildPolicy(
+                goal,
+                timeoutSeconds,
+                unlimitedTimeout,
+                simulateWhenUnavailable,
+                networkIsolated,
+                null,
+                null,
+                null,
+                null
+        );
+    }
+
+    public ValidationPolicy buildPolicy(
+            ValidationGoal goal,
+            Integer timeoutSeconds,
+            Boolean unlimitedTimeout,
+            Boolean simulateWhenUnavailable,
+            Boolean networkIsolated,
+            String memoryLimit,
+            String cpuLimit,
+            Integer mavenHeapMb,
+            Integer surefireForkHeapMb
+    ) {
         boolean isUnlimited = Boolean.TRUE.equals(unlimitedTimeout);
         Integer effectiveTimeout;
         if (isUnlimited) {
@@ -113,15 +137,35 @@ public class MavenValidationService {
         } else {
             effectiveTimeout = ValidationPolicy.DEFAULT_TIMEOUT_SECONDS;
         }
+        String effectiveMemoryLimit = (memoryLimit == null || memoryLimit.isBlank())
+                ? defaultMemoryLimit
+                : memoryLimit.trim();
+        String effectiveCpuLimit = (cpuLimit == null || cpuLimit.isBlank())
+                ? defaultCpuLimit
+                : cpuLimit.trim();
+        if (mavenHeapMb == null && surefireForkHeapMb == null) {
+            return new ValidationPolicy(
+                    defaultEnabled,
+                    defaultDockerEnabled,
+                    simulateWhenUnavailable != null && simulateWhenUnavailable,
+                    goal == null ? ValidationGoal.TEST : goal,
+                    effectiveTimeout,
+                    effectiveMemoryLimit,
+                    effectiveCpuLimit,
+                    networkIsolated == null || networkIsolated
+            );
+        }
         return new ValidationPolicy(
                 defaultEnabled,
                 defaultDockerEnabled,
                 simulateWhenUnavailable != null && simulateWhenUnavailable,
                 goal == null ? ValidationGoal.TEST : goal,
                 effectiveTimeout,
-                defaultMemoryLimit,
-                defaultCpuLimit,
-                networkIsolated == null || networkIsolated
+                effectiveMemoryLimit,
+                effectiveCpuLimit,
+                networkIsolated == null || networkIsolated,
+                mavenHeapMb == null ? ValidationPolicy.DEFAULT_MAVEN_HEAP_MB : mavenHeapMb,
+                surefireForkHeapMb == null ? ValidationPolicy.DEFAULT_SUREFIRE_FORK_HEAP_MB : surefireForkHeapMb
         );
     }
 
@@ -209,6 +253,38 @@ public class MavenValidationService {
             Consumer<String> onContextStart,
             Consumer<RepresentativeValidationResult> onResult
     ) {
+        return validateRepresentatives(
+                originalBuildFiles,
+                contexts,
+                proposal,
+                reductionResult,
+                comparisons,
+                policy,
+                repositorySnapshot,
+                snapshotMaterializer,
+                cancellationToken,
+                onContextStart,
+                null,
+                null,
+                onResult
+        );
+    }
+
+    public List<RepresentativeValidationResult> validateRepresentatives(
+            List<BuildFileContent> originalBuildFiles,
+            List<MavenBuildContext> contexts,
+            UpgradeProposal proposal,
+            ContextReductionResult reductionResult,
+            List<ContextUpgradeComparisonResult> comparisons,
+            ValidationPolicy policy,
+            RepositorySnapshot repositorySnapshot,
+            SnapshotMaterializer snapshotMaterializer,
+            ValidationCancellationToken cancellationToken,
+            Consumer<String> onContextStart,
+            Consumer<ValidationExecutionStage> onStageChange,
+            DockerCommandExecutor.ExecutionListener executionListener,
+            Consumer<RepresentativeValidationResult> onResult
+    ) {
         Objects.requireNonNull(originalBuildFiles, "originalBuildFiles must not be null");
         Objects.requireNonNull(contexts, "contexts must not be null");
         Objects.requireNonNull(proposal, "proposal must not be null");
@@ -272,7 +348,9 @@ public class MavenValidationService {
                         dockerReady,
                         repositorySnapshot,
                         snapshotMaterializer,
-                        cancellationToken
+                        cancellationToken,
+                        onStageChange,
+                        executionListener
                 );
             }
             results.add(result);
@@ -281,6 +359,9 @@ public class MavenValidationService {
             }
         }
 
+        if (onStageChange != null) {
+            onStageChange.accept(ValidationExecutionStage.COMPLETED);
+        }
         return List.copyOf(results);
     }
 
@@ -294,8 +375,13 @@ public class MavenValidationService {
             boolean dockerReady,
             RepositorySnapshot repositorySnapshot,
             SnapshotMaterializer snapshotMaterializer,
-            ValidationCancellationToken cancellationToken
+            ValidationCancellationToken cancellationToken,
+            Consumer<ValidationExecutionStage> onStageChange,
+            DockerCommandExecutor.ExecutionListener executionListener
     ) {
+        if (onStageChange != null) {
+            onStageChange.accept(ValidationExecutionStage.PREPARING);
+        }
         Instant startedAt = Instant.now();
         List<String> activeProfiles = context.activeProfiles().stream().sorted().toList();
         List<String> inactiveProfiles = context.deactivatedProfiles().stream().sorted().toList();
@@ -338,6 +424,9 @@ public class MavenValidationService {
 
         Path isolatedWorkspace = null;
         try {
+            if (onStageChange != null) {
+                onStageChange.accept(ValidationExecutionStage.SOURCE_PREPARATION);
+            }
             isolatedWorkspace = Files.createTempDirectory("upgradeguard-val-");
 
             String snapshotProvenance;
@@ -415,9 +504,16 @@ public class MavenValidationService {
                     mavenArgs
             );
 
+            if (onStageChange != null) {
+                onStageChange.accept(ValidationExecutionStage.DOCKER_STARTING);
+            }
             String displayCommand = "docker " + String.join(" ", sanitizeDockerArgsForDisplay(dockerArgs));
             DockerCommandExecutor.DockerExecutionOutput output =
-                    dockerExecutor.run(containerName, dockerArgs, policy.timeoutSeconds(), cancellationToken);
+                    dockerExecutor.run(containerName, dockerArgs, policy.timeoutSeconds(), cancellationToken, executionListener);
+
+            if (onStageChange != null) {
+                onStageChange.accept(ValidationExecutionStage.COLLECTING_RESULTS);
+            }
 
             Instant finishedAt = Instant.now();
             long durationMs = Math.max(0L, finishedAt.toEpochMilli() - startedAt.toEpochMilli());
@@ -435,6 +531,13 @@ public class MavenValidationService {
             } else if (output.exitCode() == 0) {
                 outcome = ValidationBuildOutcome.SUCCESS;
                 reason = "Isolated Docker Maven build succeeded (" + snapshotProvenance + ").";
+            } else if (isResourceExhaustion(output.exitCode(), output.stdout(), output.stderr())) {
+                outcome = ValidationBuildOutcome.RESOURCE_EXHAUSTED;
+                reason = "Validation ran out of container memory or JVM heap space (exit code "
+                        + output.exitCode() + ", container limit=" + policy.memoryLimit()
+                        + ", MAVEN_OPTS=-Xmx" + policy.mavenHeapMb() + "m"
+                        + ", surefire fork=-Xmx" + policy.surefireForkHeapMb() + "m). "
+                        + "This is a resource exhaustion issue, not a dependency incompatibility or test assertion failure.";
             } else {
                 outcome = ValidationBuildOutcome.FAILURE;
                 reason = "Isolated Docker Maven build failed with exit code " + output.exitCode()
@@ -716,7 +819,9 @@ public class MavenValidationService {
         args.add("--security-opt=no-new-privileges");
         args.add("--cap-drop=ALL");
         args.add("--tmpfs");
-        args.add("/root/.m2:rw,nosuid,size=512m");
+        args.add("/root/.m2:rw,nosuid,size=1024m");
+        args.add("-e");
+        args.add("MAVEN_OPTS=-Xmx" + policy.mavenHeapMb() + "m");
         if (policy.networkIsolated()) {
             args.add("--network=none");
         }
@@ -740,6 +845,7 @@ public class MavenValidationService {
         args.add("-B");
         args.add("-ntp");
         args.add(policy.goal().mavenGoal());
+        args.add("-DargLine=-Xmx" + policy.surefireForkHeapMb() + "m");
 
         if (!activeProfiles.isEmpty() || !inactiveProfiles.isEmpty()) {
             List<String> profileFlags = new ArrayList<>(activeProfiles);
@@ -755,6 +861,23 @@ public class MavenValidationService {
                     .forEach(entry -> args.add("-D" + entry.getKey() + "=" + entry.getValue()));
         }
         return args;
+    }
+
+    /**
+     * Detects genuine container/JVM memory or resource exhaustion separately from
+     * dependency incompatibilities or test assertion failures.
+     */
+    static boolean isResourceExhaustion(int exitCode, String stdout, String stderr) {
+        if (exitCode == 137) {
+            return true;
+        }
+        String combined = ((stdout == null ? "" : stdout) + "\n" + (stderr == null ? "" : stderr)).toLowerCase();
+        return combined.contains("java.lang.outofmemoryerror")
+                || combined.contains("java heap space")
+                || combined.contains("gc overhead limit exceeded")
+                || combined.contains("outofmemoryerror: metaspace")
+                || combined.contains("unable to create native thread")
+                || combined.contains("cannot allocate memory");
     }
 
     private String selectDockerMavenImage(String jdkVersion) {

@@ -42,6 +42,7 @@ export type ValidationBuildOutcome =
   | 'SUCCESS'
   | 'FAILURE'
   | 'TIMEOUT'
+  | 'RESOURCE_EXHAUSTED'
   | 'ERROR'
   | 'CANCELLED'
   | 'NOT_APPLICABLE';
@@ -549,9 +550,26 @@ export interface ValidationSummaryDto {
   passedCount: number;
   failedCount: number;
   timedOutCount: number;
+  resourceExhaustedCount?: number;
   cancelledCount?: number;
   errorCount?: number;
   results: RepresentativeValidationResult[];
+}
+
+export type ValidationExecutionStage =
+  | 'QUEUED'
+  | 'PREPARING'
+  | 'SOURCE_PREPARATION'
+  | 'DOCKER_STARTING'
+  | 'DEPENDENCY_RESOLUTION'
+  | 'COMPILING'
+  | 'RUNNING_TESTS'
+  | 'COLLECTING_RESULTS'
+  | 'COMPLETED';
+
+export interface StageTransition {
+  stage: ValidationExecutionStage;
+  timestamp: string;
 }
 
 export interface ValidationRunDto {
@@ -560,16 +578,20 @@ export interface ValidationRunDto {
   projectId: string;
   repositoryUrl?: string | null;
   status: ValidationRunStatus;
+  stage?: ValidationExecutionStage;
   goal: string;
   currentContextId?: string | null;
   timeoutSeconds: number | null;
   unlimitedTimeout: boolean;
   startedAt: string;
+  lastActivityAt?: string | null;
   finishedAt: string | null;
   totalRepresentatives: number;
   completedRepresentatives: number;
   cancelledRepresentatives: number;
   cancellationRequested: boolean;
+  latestLogLines?: string[];
+  stageHistory?: StageTransition[];
   summary: ValidationSummaryDto;
   message: string | null;
 }

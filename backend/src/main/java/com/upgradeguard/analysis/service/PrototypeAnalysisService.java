@@ -60,10 +60,13 @@ import com.upgradeguard.dependency.upgrade.MavenUpgradeApplier;
 import com.upgradeguard.dependency.upgrade.UpgradeAnalysisResult;
 import com.upgradeguard.dependency.upgrade.UpgradeApplicationResult;
 import com.upgradeguard.dependency.upgrade.UpgradeProposal;
+import com.upgradeguard.dependency.validation.DockerCommandExecutor;
+import com.upgradeguard.dependency.validation.MavenStageDetector;
 import com.upgradeguard.dependency.validation.MavenValidationService;
 import com.upgradeguard.dependency.validation.RepresentativeValidationResult;
 import com.upgradeguard.dependency.validation.ValidationBuildOutcome;
 import com.upgradeguard.dependency.validation.ValidationCancellationToken;
+import com.upgradeguard.dependency.validation.ValidationExecutionStage;
 import com.upgradeguard.dependency.validation.ValidationGoal;
 import com.upgradeguard.dependency.validation.ValidationPolicy;
 import com.upgradeguard.dependency.validation.ValidationRunStatus;
@@ -445,7 +448,11 @@ public class PrototypeAnalysisService {
                 request == null ? null : request.timeoutSeconds(),
                 request == null ? null : request.unlimitedTimeout(),
                 request == null ? null : request.simulateWhenUnavailable(),
-                request == null ? null : request.networkIsolated()
+                request == null ? null : request.networkIsolated(),
+                request == null ? null : request.memoryLimit(),
+                request == null ? null : request.cpuLimit(),
+                request == null ? null : request.mavenHeapMb(),
+                request == null ? null : request.surefireForkHeapMb()
         );
 
         List<MavenBuildContext> contexts = raw.contextGenerationResult() == null
@@ -487,7 +494,11 @@ public class PrototypeAnalysisService {
                 request == null ? null : request.timeoutSeconds(),
                 request == null ? null : request.unlimitedTimeout(),
                 request == null ? null : request.simulateWhenUnavailable(),
-                request == null ? null : request.networkIsolated()
+                request == null ? null : request.networkIsolated(),
+                request == null ? null : request.memoryLimit(),
+                request == null ? null : request.cpuLimit(),
+                request == null ? null : request.mavenHeapMb(),
+                request == null ? null : request.surefireForkHeapMb()
         );
 
         List<MavenBuildContext> contexts = raw.contextGenerationResult() == null
@@ -515,6 +526,22 @@ public class PrototypeAnalysisService {
             runRecord.markRunning();
             runRecord.setLatestDto(toValidationRunDto(runRecord));
             try {
+                DockerCommandExecutor.ExecutionListener liveListener = new DockerCommandExecutor.ExecutionListener() {
+                    @Override
+                    public void onLogLine(String line) {
+                        runRecord.appendLogLine(line);
+                        ValidationExecutionStage detected = MavenStageDetector.detectFromLine(line, runRecord.stage());
+                        if (detected != runRecord.stage()) {
+                            runRecord.updateStage(detected);
+                        }
+                    }
+
+                    @Override
+                    public void onActivity() {
+                        runRecord.recordActivity();
+                    }
+                };
+
                 List<RepresentativeValidationResult> results = validationService.validateRepresentatives(
                         projectRecord.buildFiles(),
                         contexts,
@@ -529,12 +556,18 @@ public class PrototypeAnalysisService {
                             runRecord.setCurrentContextId(contextId);
                             runRecord.setLatestDto(toValidationRunDto(runRecord));
                         },
+                        stage -> {
+                            runRecord.updateStage(stage);
+                            runRecord.setLatestDto(toValidationRunDto(runRecord));
+                        },
+                        liveListener,
                         partial -> {
                             runRecord.appendPartialResult(partial);
                             runRecord.setLatestDto(toValidationRunDto(runRecord));
                         }
                 );
                 runRecord.setCurrentContextId(null);
+                runRecord.updateStage(ValidationExecutionStage.COMPLETED);
 
                 ValidationSummaryDto summary = buildValidationSummary(results);
                 ValidationRunStatus finalStatus = determineValidationRunStatus(summary, token.isCancelled());
@@ -562,22 +595,27 @@ public class PrototypeAnalysisService {
                         runRecord.projectId(),
                         runRecord.repositoryUrl(),
                         finalStatus,
+                        ValidationExecutionStage.COMPLETED,
                         runRecord.goal(),
                         null,
                         runRecord.timeoutSeconds(),
                         runRecord.unlimitedTimeout(),
                         runRecord.startedAt(),
+                        runRecord.lastActivityAt(),
                         finishedAt,
                         runRecord.totalRepresentatives(),
                         results.size(),
                         summary.cancelledCount(),
                         runRecord.isCancellationRequested(),
+                        runRecord.snapshotLatestLogLines(),
+                        runRecord.snapshotStageHistory(),
                         summary,
                         message
                 );
                 runRecord.finish(finalStatus, finishedAt, message, finalDto);
             } catch (Exception e) {
                 runRecord.setCurrentContextId(null);
+                runRecord.updateStage(ValidationExecutionStage.COMPLETED);
                 Instant finishedAt = Instant.now();
                 List<RepresentativeValidationResult> partials = runRecord.snapshotPartialResults();
                 ValidationSummaryDto summary = buildValidationSummary(partials);
@@ -593,16 +631,20 @@ public class PrototypeAnalysisService {
                         runRecord.projectId(),
                         runRecord.repositoryUrl(),
                         finalStatus,
+                        ValidationExecutionStage.COMPLETED,
                         runRecord.goal(),
                         null,
                         runRecord.timeoutSeconds(),
                         runRecord.unlimitedTimeout(),
                         runRecord.startedAt(),
+                        runRecord.lastActivityAt(),
                         finishedAt,
                         runRecord.totalRepresentatives(),
                         partials.size(),
                         summary.cancelledCount(),
                         runRecord.isCancellationRequested(),
+                        runRecord.snapshotLatestLogLines(),
+                        runRecord.snapshotStageHistory(),
                         summary,
                         message
                 );
@@ -657,16 +699,20 @@ public class PrototypeAnalysisService {
                 run.projectId(),
                 run.repositoryUrl(),
                 run.status(),
+                run.stage(),
                 run.goal(),
                 run.currentContextId(),
                 run.timeoutSeconds(),
                 run.unlimitedTimeout(),
                 run.startedAt(),
+                run.lastActivityAt(),
                 run.finishedAt(),
                 run.totalRepresentatives(),
                 partials.size(),
                 summary.cancelledCount(),
                 run.isCancellationRequested(),
+                run.snapshotLatestLogLines(),
+                run.snapshotStageHistory(),
                 summary,
                 run.message()
         );
@@ -679,7 +725,7 @@ public class PrototypeAnalysisService {
         if (summary.timedOutCount() > 0) {
             return ValidationRunStatus.TIMEOUT;
         }
-        if (summary.errorCount() > 0) {
+        if (summary.resourceExhaustedCount() > 0 || summary.errorCount() > 0) {
             return ValidationRunStatus.ERROR;
         }
         if (summary.failedCount() > 0) {
@@ -803,6 +849,7 @@ public class PrototypeAnalysisService {
         int passed = 0;
         int failed = 0;
         int timedOut = 0;
+        int resourceExhausted = 0;
         int cancelled = 0;
         int errors = 0;
 
@@ -816,6 +863,7 @@ public class PrototypeAnalysisService {
                 case SUCCESS -> passed++;
                 case FAILURE -> failed++;
                 case TIMEOUT -> timedOut++;
+                case RESOURCE_EXHAUSTED -> resourceExhausted++;
                 case CANCELLED -> cancelled++;
                 case ERROR -> errors++;
                 case NOT_APPLICABLE -> {
@@ -831,6 +879,7 @@ public class PrototypeAnalysisService {
                 passed,
                 failed,
                 timedOut,
+                resourceExhausted,
                 cancelled,
                 errors,
                 results
@@ -864,6 +913,7 @@ public class PrototypeAnalysisService {
             return "INCOMPLETE_RESOLUTION";
         }
         if (validationSummary.cancelledCount() > 0
+                || validationSummary.resourceExhaustedCount() > 0
                 || analysisResp.hasAnyPotentialConflicts()
                 || validationSummary.actualCount() == 0) {
             return "ATTENTION_REQUIRED";
@@ -885,6 +935,9 @@ public class PrototypeAnalysisService {
         List<String> recommendations = new ArrayList<>();
         if (validationSummary.failedCount() > 0 || validationSummary.timedOutCount() > 0) {
             recommendations.add("Actual Maven validation failed or timed out for at least one representative context; inspect validation stdout/stderr before upgrading.");
+        }
+        if (validationSummary.resourceExhaustedCount() > 0) {
+            recommendations.add("Validation hit container memory or JVM heap exhaustion (RESOURCE_EXHAUSTED). This does not indicate dependency incompatibility; increase container memoryLimit / mavenHeapMb / surefireForkHeapMb and rerun.");
         }
         if (analysisResp.hasAnyResolutionFailures()) {
             recommendations.add("One or more contexts experienced partial or failed dependency resolution; review unresolvedArtifacts and diagnostics.");
